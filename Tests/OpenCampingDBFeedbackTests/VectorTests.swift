@@ -119,6 +119,32 @@ extension JSON {
         }
     }
 
+    @Test func aHostWithAFinalDotIsTheSameHost() {
+        #expect(FeedbackLinks.contactProblem(.website, "https://bit.ly./abc") == "must not be a link shortener")
+        #expect(FeedbackLinks.contactProblem(.facebook, "https://www.facebook.com./camp") == nil)
+    }
+
+    /// As browsers read them.
+    @Test func hostsWithCharactersThatDoNotShow() {
+        for host in ["bit\u{fe0f}.ly", "bit\u{34f}.ly", "bit\u{2064}.ly", "bit.ly\u{e0101}"] {
+            #expect(FeedbackLinks.contactProblem(.website, .text("https://\(host)/x")) == "must not be a link shortener", "\(host)")
+        }
+        for host in ["bit\u{3164}.ly", "bit\u{ffa0}.ly", "\u{2ff0}.com", "\u{2024}com.x", "bit\u{fe12}ly.com", "\u{5d0}bit.ly", "bit\u{fffd}.ly", "a\u{200d}b.com"] {
+            #expect(FeedbackLinks.contactProblem(.website, .text("https://\(host)/x")) == "must be an https address on a public website", "\(host)")
+        }
+        for host in ["\u{915}\u{94d}\u{200d}\u{937}.com", "\u{5d0}\u{5d1}1.com"] {
+            #expect(FeedbackLinks.contactProblem(.website, .text("https://\(host)")) == nil, "\(host)")
+        }
+    }
+
+    @Test func aRecentPlaceOffTheMapIsPassedOver() {
+        func place(_ lat: Double, _ lon: Double) -> RecentPlace? {
+            RecentPlace(["id": "ocdb_1", "location": ["lat": .number(lat), "lon": .number(lon)], "standing": "in_data", "added": "2026-01-01T00:00:00Z"])
+        }
+        #expect(place(-35, 149) != nil)
+        #expect(place(-91, 149) == nil && place(-35, 181) == nil)
+    }
+
     @Test func recentChanges() throws {
         let place = try Place(record: Data(vectors["recentPlace"]!.text.utf8))
         try hold("recentChanges") { input in

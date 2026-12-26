@@ -484,6 +484,41 @@ private func options(_ transport: any FeedbackTransport, _ storage: any Feedback
         #expect(body.range(of: Data("GPS".utf8)) == nil)
     }
 
+    /// What is left in one can still say where it was taken.
+    @Test func aDamagedPhotoIsNotSent() async throws {
+        let intake = Intakes([])
+        let photos = try PhotoClient(options(intake), newPlaces: .init(status: { _ in .waiting }, load: { _ in nil }, onSettled: { _ in }))
+        let damaged = Data([0xff, 0xd8, 0xff, 0xdb, 0xff, 0xf0, 1])
+        for target in [PlaceTarget.id(place), .newPlace(ref: "draft")] {
+            await #expect(throws: FeedbackError.invalid(["full is damaged: decode it and encode it again"])) {
+                try await photos.send(PhotoFiles(full: damaged, thumbnail: files.thumbnail), of: target, key: "one", contributor: contributor, consent: true)
+            }
+            await #expect(throws: FeedbackError.invalid(["thumb is damaged: decode it and encode it again"])) {
+                try await photos.send(PhotoFiles(full: files.full, thumbnail: damaged), of: target, key: "one", contributor: contributor, consent: true)
+            }
+        }
+        #expect(await intake.requests.isEmpty)
+        #expect(try await photos.waitingPhotoKeys().isEmpty)
+    }
+
+    @Test func aPhotoWhosePlaceCannotBeLookedUpDoesNotHoldUpTheNext() async throws {
+        let intake = Intakes([.json(202, ["id": "pho_1"])])
+        let (settled, isSent) = (Heard<PhotoSettled>(), Heard<Bool>())
+        let photos = try PhotoClient(
+            options(intake),
+            newPlaces: .init(
+                status: { [place] ref in
+                    guard await !isSent.all.isEmpty else { return .waiting }
+                    if ref == "a" { throw FeedbackError.consentRequired }
+                    return .sent(place: place)
+                }, load: { [files] _ in files }, onSettled: { await settled.hear($0) }))
+        for ref in ["a", "b"] { _ = try await photos.send(files, of: .newPlace(ref: ref), key: ref, contributor: contributor, consent: true) }
+        await isSent.hear(true)
+        try await photos.flush()
+        #expect(try await photos.waitingPhotoKeys() == ["a"])
+        #expect(await settled.all == [PhotoSettled(key: "b", newPlace: "b", outcome: .sent(id: "pho_1", place: place))])
+    }
+
     @Test func callsForAPassShareOneRequest() async throws {
         let expires = Date(timeIntervalSince1970: vectorsNow.timeIntervalSince1970 + 3600)
         let intake = Intakes([.json(200, ["pass": "abc", "expires": .string(Timestamp.text(expires))])], delay: 20_000_000)

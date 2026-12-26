@@ -34,6 +34,13 @@ import Testing
         #expect(try opened.places.search("banksia").map(\.place.id) == [ID.namedCamp])
     }
 
+    @Test func aFinalSigmaIsASigma() async throws {
+        var records = try fixturePlaces()
+        records[0]["name"] = "ΦΩΣ Camp"
+        let places = try await Opened(Edits(places: records)).places
+        for text in ["φως", "φωσ", "ΦΩΣ", "ΦΩΣ camp"] { #expect(try places.search(text).map(\.place.id) == [ID.namedCamp], "\(text)") }
+    }
+
     @Test func passesOverRecordsThatCannotBeRead() async throws {
         let first = try await Opened()
         let file = first.folder.url.appendingPathComponent(try first.folder.named())

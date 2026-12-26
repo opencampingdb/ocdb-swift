@@ -226,6 +226,9 @@ public final class PhotoClient: Sendable {
         case .unknown: throw FeedbackError.invalid(["no new_place report with the ref \(ref) is queued or was sent"])
         case .waiting: break
         }
+        // Said now, while the app still has the picture, not once the place has its id.
+        let found = Self.clean(files).problems
+        guard found.isEmpty else { throw FeedbackError.invalid(found) }
         let photo = WaitingPhoto(key: key, newPlace: ref, contributor: contributor, queuedAt: intake.now, details: checked)
         try await intake.serial { intake in
             let photos = try await intake.waitingPhotos()
@@ -240,14 +243,26 @@ public final class PhotoClient: Sendable {
         return result
     }
 
-    private func answer(_ files: PhotoFiles, _ details: JSONObject, _ problems: [String], _ place: String, _ contributor: String) async throws -> PhotoResult {
+    /// The files without their metadata, and why they cannot be sent.
+    private static func clean(_ files: PhotoFiles) -> (full: Data, thumbnail: Data, problems: [String]) {
         let full = JPEG.withoutMetadata(files.full)
         let thumbnail = JPEG.withoutMetadata(files.thumbnail)
-        var found: [String] = []
-        if !JPEG.isJPEG(full) { found.append("full is not a JPEG") }
-        if !JPEG.isJPEG(thumbnail) { found.append("thumb is not a JPEG") }
-        if full.count > Validation.maxPhotoBytes { found.append("full is over \(Validation.maxPhotoBytes) bytes") }
-        if thumbnail.count > Validation.maxThumbnailBytes { found.append("thumb is over \(Validation.maxThumbnailBytes) bytes") }
+        var problems: [String] = []
+        for (name, file) in [("full", full), ("thumb", thumbnail)] {
+            if !JPEG.isJPEG(file) {
+                problems.append("\(name) is not a JPEG")
+            } else if !JPEG.metadata(file).isEmpty {
+                // What is left of a damaged file can still say where it was taken.
+                problems.append("\(name) is damaged: decode it and encode it again")
+            }
+        }
+        if full.count > Validation.maxPhotoBytes { problems.append("full is over \(Validation.maxPhotoBytes) bytes") }
+        if thumbnail.count > Validation.maxThumbnailBytes { problems.append("thumb is over \(Validation.maxThumbnailBytes) bytes") }
+        return (full, thumbnail, problems)
+    }
+
+    private func answer(_ files: PhotoFiles, _ details: JSONObject, _ problems: [String], _ place: String, _ contributor: String) async throws -> PhotoResult {
+        let (full, thumbnail, found) = Self.clean(files)
         if !(found + problems).isEmpty { throw FeedbackError.invalid(found + problems) }
 
         let (fullHash, thumbnailHash) = (Hash.sha256(full), Hash.sha256(thumbnail))
@@ -306,7 +321,10 @@ public final class PhotoClient: Sendable {
         if intake.now - photo.queuedAt > intake.options.maxQueueAge * 1000 { return .expired }
         guard let newPlaces else { return nil }
         let place: String
-        switch try await newPlaces.status(photo.newPlace) {
+        let status: NewPlaceStatus
+        // One the app cannot look up now stays for the next flush, as does one whose files it cannot read.
+        do { status = try await newPlaces.status(photo.newPlace) } catch { return nil }
+        switch status {
         case .waiting: return nil
         case .dropped, .unknown: return .newPlaceDropped
         case .sent(let id): place = id
