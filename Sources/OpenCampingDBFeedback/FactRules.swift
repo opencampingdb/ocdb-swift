@@ -1,7 +1,7 @@
 import Foundation
 
 /// The facts that can be sent, with the check for each value (`FACTS` and
-/// `OWNER_FACTS` of `@opencampingdb/feedback`).
+/// `OWNER_FACTS` of `@opencampingdb/ocdb-js/feedback`).
 enum FactRules {
     typealias Check = @Sendable (JSON) -> Bool
 

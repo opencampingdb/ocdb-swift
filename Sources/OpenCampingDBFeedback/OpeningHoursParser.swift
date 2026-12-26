@@ -1,7 +1,7 @@
 /// Reads one value by the OSM opening_hours grammar, specification 0.7.4, as
 /// opening_hours.js 3.15 reads it.
 ///
-/// This follows `hours.ts` of `@opencampingdb/feedback` step for step, so both
+/// This follows `hours.ts` of `@opencampingdb/ocdb-js/feedback` step for step, so both
 /// take and refuse the same values. A change to one goes in the other, and the
 /// comments there say why each rule is as it is.
 struct OpeningHoursParser {

@@ -1,7 +1,7 @@
 import Foundation
 
 /// The checks on what is sent, the same as the intake's own (`validate.ts` of
-/// `@opencampingdb/feedback`), so a refusal is known before anything is
+/// `@opencampingdb/ocdb-js/feedback`), so a refusal is known before anything is
 /// queued. A change to one goes in the other.
 enum Validation {
     static let placeID = Pattern("^ocdb_[0-9A-HJKMNP-TV-Z]{26}$")
