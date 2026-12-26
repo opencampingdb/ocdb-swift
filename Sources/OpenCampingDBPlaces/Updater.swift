@@ -364,6 +364,8 @@ actor Updater {
             storageError = Self.describe(error)
             // The next launch opens the old copy, and would download the same release again at every check.
             hasRunOutOfRoom = true
+            // It would find that copy damaged anew, which skips the wait.
+            if let previous, previous.isDamaged { remember(previous.file + Key.triedSuffix, as: Key.damaged) }
             // Only the last stored release may still be named, unless a write that failed took effect all the same.
             if isUnstored, let previous, isUnnamed(previous.file) { previous.removeWhenClosed() } else { replace(previous) }
         }

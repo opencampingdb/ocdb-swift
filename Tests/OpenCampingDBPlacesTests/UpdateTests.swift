@@ -268,6 +268,21 @@ private let manifest = manifestURL.absoluteString
         #expect(!second.folder.files.contains("damaged.txt"))
     }
 
+    @Test func downloadsADamagedCopyOnceWhileItCannotBeStored() async throws {
+        let (folder, server, release, _) = try await damaged()
+        for launchNumber in 1...4 {
+            let (places, _) = try await launch(folder, server, checks: true, faults: { $0.failsPointer = true })
+            if launchNumber == 2 {
+                try await eventually { places.lastUpdate?.stored == false }
+                #expect(try places.all().count == 400)
+            } else {
+                try await Task.sleep(nanoseconds: 50_000_000)
+                #expect(throws: PlacesError.self) { try places.all() }
+            }
+        }
+        #expect(server.requests == [manifest, release.databaseURL])
+    }
+
     @Test func triesOnceAtLaunchToReplaceADamagedCopy() async throws {
         let (folder, server, release, _) = try await damaged()
         for launchNumber in 1...4 {

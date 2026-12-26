@@ -42,7 +42,14 @@ import Testing
         try await timed("first search") { _ = try latest.search("") }
         for text in ["lake", "big4", "dump point broome", "c"] { try await timed("search \(text)") { _ = try latest.search(text, near: Location(lat: -33.87, lon: 151.21)) } }
         try await timed("near 25 km") { _ = try latest.near(latitude: -33.87, longitude: 151.21) }
-        let route = (0..<30000).map { i in Location(lat: -33.87 + 21.4 * Double(i) / 30000 + 0.01 * sin(Double(i)), lon: 151.21 - 20 * Double(i) / 30000) }
+        var route: [Location] = []
+        for i in 0..<30000 {
+            let part: Double = Double(i) / 30000
+            let wiggle: Double = 0.01 * Double(i % 7)
+            let lat: Double = -33.87 + 21.4 * part + wiggle
+            let lon: Double = 151.21 - 20.0 * part
+            route.append(Location(lat: lat, lon: lon))
+        }
         try await timed("along 30,000 points") { _ = try latest.along(route) }
         lines.append("count \(try latest.count())")
 
