@@ -272,6 +272,21 @@ private let manifest = manifestURL.absoluteString
         #expect(try await launch(first.folder, first.server, bundled: one.bundled()).places.dataVersion == dataVersion(3))
     }
 
+    @Test func letsItGoOnlyOnceTheNewerReleaseIsStored() async throws {
+        let first = try await Opened(Edits(n: 2))
+        let stored = try first.folder.named()
+        try first.server.publish(TestRelease(Edits(n: 3)))
+        let one = try TestRelease()
+        let (locked, store) = try await launch(first.folder, first.server, bundled: one.bundled(), faults: { $0.failsOpen = { $0 == stored }; $0.failsPointer = true })
+        #expect(await locked.update().stored == false)
+        #expect(try first.folder.named() == stored)
+        #expect(first.folder.files.contains(stored))
+        store.failsPointer = false
+        #expect(await locked.update().status == .upToDate)
+        #expect(try first.folder.databases == [first.folder.named()])
+        #expect(try first.folder.named() != stored)
+    }
+
     // MARK: Storing
 
     @Test func opensANewReleaseThatCannotBeStoredAndSaysSo() async throws {

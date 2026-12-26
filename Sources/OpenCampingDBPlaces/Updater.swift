@@ -62,8 +62,8 @@ actor Updater {
     private var runs = 0
     /// Whether the open release is not the one the pointer names, because the pointer could not be written.
     private var isUnstored = false
-    /// The release an unstored one took over from, while something still reads it.
-    private weak var replaced: OpenRelease?
+    /// The connection of the release an unstored one took over from, while something still reads it.
+    private weak var replaced: SQLiteConnection?
     private var replacedFile: String?
 
     init(store: FileStore, settings: Settings) {
@@ -230,7 +230,7 @@ actor Updater {
         // Until an update moves to a newer release, a stored file that did not
         // open stays named: a manifest that offers nothing newer than the open
         // copy says nothing about that file, which may be newer than both.
-        if result.status == .updated { unopened = nil }
+        if result.stored == true { unopened = nil }
         // One that was stopped is not noted, or an app that lets go of its Places early would not check again for an hour.
         if !Task.isCancelled, let data = try? JSONEncoder().encode(Checked(checked_at: (Date().timeIntervalSince1970 * 1000).rounded())) {
             // Without it the next opening checks again, which is harmless.
@@ -331,17 +331,21 @@ actor Updater {
         guard isUnstored, let open = current.value, (try? Self.writePointer(to: open, in: store)) != nil else { return }
         isUnstored = false
         letGoOfReplaced()
+        if let unopened { store.remove(unopened.file) }
+        unopened = nil
     }
 
     private func replace(_ stored: OpenRelease?) {
-        replaced = stored
+        replaced = stored?.connection
         replacedFile = stored?.file
     }
 
     /// Removes the last stored release once another has been named in its
     /// place. Never under a reader: Apple's SQLite fails its next read when its file has gone.
     private func letGoOfReplaced() {
-        if let replaced { replaced.removeWhenClosed() } else if let replacedFile { store.remove(replacedFile) }
+        if let file = replacedFile {
+            if let replaced { replaced.whenClosed { [store] in store.remove(file) } } else { store.remove(file) }
+        }
         replaced = nil
         replacedFile = nil
     }
