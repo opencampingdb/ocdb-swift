@@ -62,6 +62,8 @@ actor Updater {
     private var runs = 0
     /// Whether the open release is not the one the pointer names, because the pointer could not be written.
     private var isUnstored = false
+    /// Whether the run under way has fetched the manifest.
+    private var hasFetchedManifest = false
     /// The connection of the release an unstored one took over from, while something still reads it.
     private weak var replaced: SQLiteConnection?
     private var replacedFile: String?
@@ -219,6 +221,7 @@ actor Updater {
     private func run() async -> UpdateResult {
         let result: UpdateResult
         do {
+            hasFetchedManifest = false
             result = try await check()
         } catch let stop as Stop {
             result = answer(.failed, reason: stop.reason, message: stop.message)
@@ -231,8 +234,9 @@ actor Updater {
         // open stays named: a manifest that offers nothing newer than the open
         // copy says nothing about that file, which may be newer than both.
         if result.stored == true { unopened = nil }
-        // One that was stopped is not noted, or an app that lets go of its Places early would not check again for an hour.
-        if !Task.isCancelled, let data = try? JSONEncoder().encode(Checked(checked_at: (Date().timeIntervalSince1970 * 1000).rounded())) {
+        // One that was stopped or could not fetch the manifest is not noted, or an app that lets go of its
+        // Places early, or was opened with no signal, would not check again for an hour.
+        if hasFetchedManifest, !Task.isCancelled, let data = try? JSONEncoder().encode(Checked(checked_at: (Date().timeIntervalSince1970 * 1000).rounded())) {
             // Without it the next opening checks again, which is harmless.
             try? store.write(data, to: Key.checked)
         }
@@ -245,6 +249,7 @@ actor Updater {
 
     private func check() async throws -> UpdateResult {
         let json = try await step(.network) { try await self.settings.downloader.data(from: self.settings.manifestURL) }
+        hasFetchedManifest = true
         let manifest: Manifest
         do {
             manifest = try Manifest(json: json)
@@ -314,8 +319,9 @@ actor Updater {
             previous?.removeWhenClosed()
         } catch {
             storageError = Self.describe(error)
-            // Only the last stored release may still be named.
-            if isUnstored { previous?.removeWhenClosed() } else { replace(previous) }
+            // Only the last stored release may still be named, unless a write that failed took effect all the same.
+            let named = Self.pointer(in: store)?.file
+            if isUnstored, !store.exists(Key.pointer) || (named != nil && named != previous?.file) { previous?.removeWhenClosed() } else { replace(previous) }
         }
         if storageError == nil, isUnstored { letGoOfReplaced() }
         if storageError == nil, let unopened { store.remove(unopened.file) }

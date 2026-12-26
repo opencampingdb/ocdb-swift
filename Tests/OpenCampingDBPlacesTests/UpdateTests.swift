@@ -395,6 +395,18 @@ private let manifest = manifestURL.absoluteString
         #expect(first.server.requests.filter { $0 == manifest }.count == 2)
     }
 
+    @Test func doesNotNoteACheckThatCouldNotFetchTheManifest() async throws {
+        let first = try await Opened()
+        let checked = first.folder.url.appendingPathComponent("last-check.json")
+        try FileManager.default.removeItem(at: checked)
+        first.server.setOffline(true)
+        #expect(await first.places.update().reason == .network)
+        #expect(!FileManager.default.fileExists(atPath: checked.path))
+        first.server.setOffline(false)
+        #expect(await first.places.update().status == .upToDate)
+        #expect(FileManager.default.fileExists(atPath: checked.path))
+    }
+
     @Test func opensAtOnceAndUpdatesAfterwards() async throws {
         let first = try await Opened()
         try FileManager.default.removeItem(at: first.folder.url.appendingPathComponent("last-check.json"))
