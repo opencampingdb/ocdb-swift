@@ -333,6 +333,9 @@ final class FaultyStore: FileStore, @unchecked Sendable {
     var temporary: TemporaryFolder?
     var failsApply = false
     var failsPointer = false
+    /// The pointer is written, then the write reports a failure.
+    var failsPointerAfter = false
+    var failsPointerRead = false
     /// Seconds each unpacking takes longer.
     var unpackDelay = 0.0
     var failsOpen: (String) -> Bool = { _ in false }
@@ -342,7 +345,13 @@ final class FaultyStore: FileStore, @unchecked Sendable {
     override func write(_ data: Data, to name: String) throws {
         if failsPointer, name == "database.json" { throw DownloadError(message: "disk full") }
         try super.write(data, to: name)
+        if failsPointerAfter, name == "database.json" { throw DownloadError(message: "the write failed") }
         written.withLock { $0.append(name) }
+    }
+
+    override func read(_ name: String) throws -> Data? {
+        if failsPointerRead, name == "database.json" { throw DownloadError(message: "not permitted") }
+        return try super.read(name)
     }
 
     override func gunzip(_ from: String, to name: String, limit: Int?) throws {

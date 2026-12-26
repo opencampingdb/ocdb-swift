@@ -38,6 +38,9 @@ actor Updater {
 
     private struct Checked: Codable { let checked_at: Double }
 
+    /// A file the pointer names, and the release it says the file holds.
+    private typealias StoredFile = (file: String, release: ReleaseID?)
+
     /// A step that failed, ending the run.
     private struct Stop: Error {
         let reason: UpdateFailure
@@ -55,13 +58,15 @@ actor Updater {
     private let settings: Settings
     /// The release of a stored file that is there but did not open, for a
     /// reason that may pass. The file stays, and stays named, for the next launch to try again.
-    private var unopened: (file: String, release: ReleaseID?)?
+    private var unopened: StoredFile?
     /// Failures remembered in memory, for when they cannot be written.
     private var remembered: [String: String?] = [:]
     private var running: (id: Int, task: Task<UpdateResult, Never>, waiting: Int, stopped: Bool)?
     private var runs = 0
     /// Whether the open release is not the one the pointer names, because the pointer could not be written.
     private var isUnstored = false
+    /// Whether the pointer could not be read when opening, so a stored release may be there unseen.
+    private var hasUnreadPointer = false
     /// Whether the run under way has fetched the manifest.
     private var hasFetchedManifest = false
     /// The connection of the release an unstored one took over from, while something still reads it.
@@ -79,11 +84,12 @@ actor Updater {
     func open(checksForUpdates: Bool) async throws {
         var opened = await offload { [store, settings] in Self.openStored(store, settings.layouts) }
         unopened = opened.unopened
+        hasUnreadPointer = opened.unread
         var bundleError: String?
         if let bundled = settings.bundled {
             do {
                 let stored = opened.release
-                let keepsPointer = opened.unopened != nil
+                let keepsPointer = opened.unopened != nil || opened.unread
                 if let copy = try await offload({ [store, settings] in try Self.openBundled(bundled, insteadOf: stored, namesIt: !keepsPointer, store, settings.layouts) }) {
                     opened.release = copy
                     // When the pointer could not be written, the stored copy it still names waits for the next check that can.
@@ -111,14 +117,21 @@ actor Updater {
         tidy()
     }
 
-    private static func openStored(_ store: FileStore, _ layouts: [Int]) -> (release: OpenRelease?, unopened: (file: String, release: ReleaseID?)?) {
-        guard let pointer = pointer(in: store) else { return (nil, nil) }
+    private static func openStored(_ store: FileStore, _ layouts: [Int]) -> (release: OpenRelease?, unopened: StoredFile?, unread: Bool) {
+        let pointer: Pointer
         do {
-            return (try open(pointer.file, .storage, store, layouts), nil)
+            guard let named = try readPointer(in: store) else { return (nil, nil, false) }
+            pointer = named
+        } catch {
+            // Not the same as no pointer: a phone not yet unlocked after a restart, say, cannot read it for now.
+            return (nil, nil, true)
+        }
+        do {
+            return (try open(pointer.file, .storage, store, layouts), nil, false)
         } catch {
             // A format this package does not read, or a file that is no database at all, is let go.
-            if error is ReleaseError || (error as? SQLiteError)?.isBroken == true || !store.exists(pointer.file) { return (nil, nil) }
-            return (nil, (pointer.file, pointer.data_version.map { ReleaseID(dataVersion: $0, generated: pointer.generated) }))
+            if error is ReleaseError || (error as? SQLiteError)?.isBroken == true || !store.exists(pointer.file) { return (nil, nil, false) }
+            return (nil, storedFile(pointer), false)
         }
     }
 
@@ -265,6 +278,11 @@ actor Updater {
         guard let database = manifest.database else { throw Stop(reason: .manifest, message: "the manifest has no database") }
         guard let home = manifest.home else { throw Stop(reason: .manifest, message: "the manifest's database url is not https, or not one that is safe to fetch") }
 
+        if hasUnreadPointer, let pointer = try? Self.readPointer(in: store) {
+            // It can be read by now, and what it names was passed over: treated as a stored file that did not open.
+            hasUnreadPointer = false
+            unopened = Self.storedFile(pointer)
+        }
         let open = current.value
         if let open {
             if manifest.release.dataVersion == open.info.dataVersion, layout == open.info.layoutVersion {
@@ -320,8 +338,7 @@ actor Updater {
         } catch {
             storageError = Self.describe(error)
             // Only the last stored release may still be named, unless a write that failed took effect all the same.
-            let named = Self.pointer(in: store)?.file
-            if isUnstored, !store.exists(Key.pointer) || (named != nil && named != previous?.file) { previous?.removeWhenClosed() } else { replace(previous) }
+            if isUnstored, let previous, isUnnamed(previous.file) { previous.removeWhenClosed() } else { replace(previous) }
         }
         if storageError == nil, isUnstored { letGoOfReplaced() }
         if storageError == nil, let unopened { store.remove(unopened.file) }
@@ -339,6 +356,11 @@ actor Updater {
         letGoOfReplaced()
         if let unopened { store.remove(unopened.file) }
         unopened = nil
+    }
+
+    /// Whether the pointer certainly does not name a file.
+    private func isUnnamed(_ file: String) -> Bool {
+        do { return try Self.readPointer(in: store)?.file != file } catch { return false }
     }
 
     private func replace(_ stored: OpenRelease?) {
@@ -471,9 +493,18 @@ actor Updater {
         }
     }
 
-    private static func pointer(in store: FileStore) -> Pointer? {
-        guard let data = try? store.read(Key.pointer), let pointer = try? JSONDecoder().decode(Pointer.self, from: data), isDatabase(pointer.file) else { return nil }
+    /// What the pointer names, or nil when it names nothing. Throws when it is there but cannot be read, tried twice.
+    private static func readPointer(in store: FileStore) throws -> Pointer? {
+        let data: Data?
+        do { data = try store.read(Key.pointer) } catch { data = try store.read(Key.pointer) }
+        guard let data, let pointer = try? JSONDecoder().decode(Pointer.self, from: data), isDatabase(pointer.file) else { return nil }
         return pointer
+    }
+
+    private static func pointer(in store: FileStore) -> Pointer? { (try? readPointer(in: store)) ?? nil }
+
+    private static func storedFile(_ pointer: Pointer) -> StoredFile {
+        (pointer.file, pointer.data_version.map { ReleaseID(dataVersion: $0, generated: pointer.generated) })
     }
 
     private static func writePointer(to release: OpenRelease, in store: FileStore) throws {
@@ -486,10 +517,12 @@ actor Updater {
     }
 
     /// Removes the package's own files that a stopped run left behind, but
-    /// never the open database or the one the pointer names. Called before a
+    /// never the open database or the one the pointer names, and nothing while
+    /// that cannot be read. Called before a
     /// run started by opening can have made files of its own.
     private func tidy() {
-        let kept = [current.value?.file, Self.pointer(in: store)?.file].compactMap { $0 }
+        guard let pointer = try? Self.readPointer(in: store).map(\.file) ?? "" else { return }
+        let kept = [current.value?.file, pointer.isEmpty ? nil : pointer].compactMap { $0 }
         for name in store.list() where Self.isOwn(name) && !kept.contains(where: { name == $0 || name.hasPrefix("\($0)-") }) { store.remove(name) }
     }
 

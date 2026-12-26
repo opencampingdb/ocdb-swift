@@ -373,6 +373,50 @@ private let manifest = manifestURL.absoluteString
         #expect(first.server.requests == [manifest, next.changesetURLs[0]])
     }
 
+    // MARK: A pointer that fails
+
+    @Test func keepsTheFileThePointerNamesWhenItsWriteFailedAfterTakingEffect() async throws {
+        let first = try await Opened()
+        let (places, store) = try await launch(first.folder, first.server, faults: { $0.failsPointerAfter = true })
+        try first.server.publish(TestRelease(Edits(n: 2)))
+        #expect(await places.update().stored == false)
+        store.failsPointer = true
+        for n in 3...4 {
+            try first.server.publish(TestRelease(Edits(n: n)))
+            #expect(await places.update().stored == false)
+        }
+        first.server.setOffline(true)
+        #expect(try await launch(first.folder, first.server).places.dataVersion == dataVersion(2))
+    }
+
+    @Test func keepsOnlyTheOpenDatabaseWhileNoneCanBeNamed() async throws {
+        let folder = try TemporaryFolder(), server = Server()
+        try server.publish(TestRelease())
+        let (places, _) = try await launch(folder, server, faults: { $0.failsPointer = true })
+        for n in 2...4 {
+            try server.publish(TestRelease(Edits(n: n)))
+            #expect(await places.update().stored == false)
+        }
+        #expect(folder.databases.count == 1)
+    }
+
+    @Test(arguments: [true, false]) func keepsAStoredReleaseWhosePointerCannotBeReadForNow(writes: Bool) async throws {
+        let first = try await Opened(Edits(n: 3))
+        let one = try TestRelease(), two = try TestRelease(Edits(n: 2))
+        let bundled = try one.bundled()
+        let (places, store) = try await launch(first.folder, first.server, bundled: bundled, faults: {
+            $0.failsPointerRead = true
+            $0.failsPointer = !writes
+        })
+        #expect(places.dataVersion == dataVersion(1))
+        // Readable again: a stale manifest does not take the stored release's place either.
+        store.failsPointerRead = false
+        try first.server.publish(two)
+        #expect(await places.update().status == .olderRelease)
+        first.server.setOffline(true)
+        #expect(try await launch(first.folder, first.server, bundled: bundled).places.dataVersion == dataVersion(3))
+    }
+
     // MARK: When it checks
 
     @Test func checksOnOpeningAtMostOnceAnHour() async throws {
