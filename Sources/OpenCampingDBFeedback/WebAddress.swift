@@ -51,16 +51,16 @@ struct WebAddress {
         if name.hasPrefix("[") {
             return name.hasSuffix("]") && name.dropFirst().dropLast().utf8.allSatisfy { $0 == UInt8(ascii: ":") || $0 == UInt8(ascii: ".") || Character(UnicodeScalar($0)).isHexDigit } ? name.lowercased() : nil
         }
-        guard let decoded = percentDecoded(name) else { return nil }
+        guard let decoded = percentDecoded(name), let mapped = mapped(decoded) else { return nil }
         var labels: [String] = []
-        for label in mapped(decoded).parts(between: ".") {
+        for label in mapped.parts(between: ".") {
             if !label.utf8.allSatisfy({ $0 < 0x80 }) {
                 guard !label.hasPrefix("xn--"), isInternational(label), let encoded = Punycode.encode(label) else { return nil }
                 labels.append("xn--\(encoded)")
             } else {
                 // A name already in its ASCII form must be the form of a real one.
                 if label.hasPrefix("xn--") {
-                    guard let name = Punycode.decode(label.dropFirst(4)), !name.isEmpty, isInternational(name), mapped(name).isExactly(name) else { return nil }
+                    guard let name = Punycode.decode(label.dropFirst(4)), !name.isEmpty, isInternational(name), let again = Self.mapped(name), again.isExactly(name) else { return nil }
                 }
                 labels.append(label)
             }
@@ -74,17 +74,59 @@ struct WebAddress {
         return host
     }
 
+    /// What a host name leaves out: soft hyphens, joiners of no width and the characters that only choose how another looks.
+    private static func isIgnored(_ scalar: UnicodeScalar) -> Bool {
+        switch scalar.value {
+        case 0xad, 0x34f, 0x180b...0x180d, 0x180f, 0x200b, 0x2060, 0x2064, 0xfe00...0xfe0f, 0xfeff, 0xe0100...0xe01ef: true
+        default: false
+        }
+    }
+
     /// The name in lower case, without the characters a host name leaves out and with the other full stops as `.`, as IDNA reads them.
-    private static func mapped(_ name: String) -> String {
-        let scalars = name.unicodeScalars.filter { !["\u{ad}", "\u{200b}", "\u{2060}", "\u{feff}"].contains($0) }.map { $0 == "\u{3002}" || $0 == "\u{ff0e}" || $0 == "\u{ff61}" ? "." : $0 }
-        return String(String.UnicodeScalarView(scalars)).precomposedStringWithCompatibilityMapping.lowercased()
+    /// Nil when it holds a character that would only read as one with a full stop, such as U+2024.
+    private static func mapped(_ name: String) -> String? {
+        var kept = String.UnicodeScalarView()
+        for scalar in name.unicodeScalars where !isIgnored(scalar) {
+            if scalar == "\u{3002}" || scalar == "\u{ff0e}" || scalar == "\u{ff61}" {
+                kept.append(".")
+            } else if scalar.value >= 0x2000, String(scalar).precomposedStringWithCompatibilityMapping.unicodeScalars.contains(where: { $0 == "." || $0 == "\u{3002}" }) {
+                return nil
+            } else {
+                kept.append(scalar)
+            }
+        }
+        return String(kept).precomposedStringWithCompatibilityMapping.lowercased()
+    }
+
+    /// The signs that take a letter's vowel away, in the scripts of India and Sri Lanka.
+    private static let viramas: Set<UInt32> = [0x94d, 0x9cd, 0xa4d, 0xacd, 0xb4d, 0xbcd, 0xc4d, 0xccd, 0xd4d, 0xdca]
+
+    /// Characters that show as nothing, after `mapped`, and the one that stands for text that could not be read.
+    private static let blanks: Set<UInt32> = [0x115f, 0x1160, 0x17b4, 0x17b5, 0xfffd]
+
+    /// Whether a character is in one of the blocks of scripts written from right to left.
+    private static func isRightToLeft(_ scalar: UnicodeScalar) -> Bool {
+        switch scalar.value {
+        case 0x590...0x8ff, 0xfb1d...0xfdff, 0xfe70...0xfefe, 0x10800...0x10fff, 0x1e800...0x1efff: true
+        default: false
+        }
     }
 
     /// Whether a label may be in an international name: no accent first, and nothing without a meaning of its own.
     private static func isInternational(_ label: String) -> Bool {
-        let kinds = label.unicodeScalars.map(\.properties.generalCategory)
+        let scalars = Array(label.unicodeScalars)
+        let kinds = scalars.map(\.properties.generalCategory)
         if let first = kinds.first, [.nonspacingMark, .spacingMark, .enclosingMark].contains(first) { return false }
-        return kinds.allSatisfy { ![.control, .format, .unassigned, .privateUse, .surrogate, .lineSeparator, .paragraphSeparator, .spaceSeparator].contains($0) }
+        // One label is not written in both directions.
+        let letters: Set<Unicode.GeneralCategory> = [.uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter]
+        let directions = zip(scalars, kinds).filter { letters.contains($1) || $1 == .decimalNumber && isRightToLeft($0) }.map { isRightToLeft($0.0) }
+        if Set(directions).count > 1 { return false }
+        return scalars.indices.allSatisfy { i in
+            // Joins the letters of some Indian scripts, after the sign that takes a letter's vowel away.
+            if scalars[i] == "\u{200c}" || scalars[i] == "\u{200d}" { return i > 0 && viramas.contains(scalars[i - 1].value) }
+            if blanks.contains(scalars[i].value) || (0x2ff0...0x2fff).contains(scalars[i].value) { return false }
+            return ![.control, .format, .unassigned, .privateUse, .surrogate, .lineSeparator, .paragraphSeparator, .spaceSeparator].contains(kinds[i])
+        }
     }
 
     private static func percentDecoded(_ text: String) -> String? {

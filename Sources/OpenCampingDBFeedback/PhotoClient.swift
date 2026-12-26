@@ -321,7 +321,10 @@ public final class PhotoClient: Sendable {
         if intake.now - photo.queuedAt > intake.options.maxQueueAge * 1000 { return .expired }
         guard let newPlaces else { return nil }
         let place: String
-        switch try await newPlaces.status(photo.newPlace) {
+        let status: NewPlaceStatus
+        // One the app cannot look up now stays for the next flush, as does one whose files it cannot read.
+        do { status = try await newPlaces.status(photo.newPlace) } catch { return nil }
+        switch status {
         case .waiting: return nil
         case .dropped, .unknown: return .newPlaceDropped
         case .sent(let id): place = id

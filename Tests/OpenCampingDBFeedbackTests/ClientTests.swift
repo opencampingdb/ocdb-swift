@@ -501,6 +501,24 @@ private func options(_ transport: any FeedbackTransport, _ storage: any Feedback
         #expect(try await photos.waitingPhotoKeys().isEmpty)
     }
 
+    @Test func aPhotoWhosePlaceCannotBeLookedUpDoesNotHoldUpTheNext() async throws {
+        let intake = Intakes([.json(202, ["id": "pho_1"])])
+        let (settled, isSent) = (Heard<PhotoSettled>(), Heard<Bool>())
+        let photos = try PhotoClient(
+            options(intake),
+            newPlaces: .init(
+                status: { [place] ref in
+                    guard await !isSent.all.isEmpty else { return .waiting }
+                    if ref == "a" { throw FeedbackError.consentRequired }
+                    return .sent(place: place)
+                }, load: { [files] _ in files }, onSettled: { await settled.hear($0) }))
+        for ref in ["a", "b"] { _ = try await photos.send(files, of: .newPlace(ref: ref), key: ref, contributor: contributor, consent: true) }
+        await isSent.hear(true)
+        try await photos.flush()
+        #expect(try await photos.waitingPhotoKeys() == ["a"])
+        #expect(await settled.all == [PhotoSettled(key: "b", newPlace: "b", outcome: .sent(id: "pho_1", place: place))])
+    }
+
     @Test func callsForAPassShareOneRequest() async throws {
         let expires = Date(timeIntervalSince1970: vectorsNow.timeIntervalSince1970 + 3600)
         let intake = Intakes([.json(200, ["pass": "abc", "expires": .string(Timestamp.text(expires))])], delay: 20_000_000)
