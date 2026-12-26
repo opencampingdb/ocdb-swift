@@ -4,6 +4,11 @@ import Foundation
 public struct Location: Hashable, Sendable, Decodable {
     public let lat: Double
     public let lon: Double
+
+    public init(lat: Double, lon: Double) {
+        self.lat = lat
+        self.lon = lon
+    }
 }
 
 /// An OpenStreetMap object of a record that was merged into a place.

@@ -4,24 +4,28 @@ import Foundation
 import CryptoKit
 
 /// A running SHA-256.
-struct SHA256Digest {
+package struct SHA256Digest {
     private var hash = SHA256()
 
-    mutating func update(_ data: Data) { hash.update(data: data) }
+    package init() {}
+
+    package mutating func update(_ data: Data) { hash.update(data: data) }
 
     /// The digest as lower case hex.
-    func hex() -> String { hash.finalize().map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined() }
+    package func hex() -> String { hash.finalize().map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined() }
 }
 
 #else
 
 /// A running SHA-256, for platforms without CryptoKit (FIPS 180-4).
-struct SHA256Digest {
+package struct SHA256Digest {
     private var state: [UInt32] = [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19]
     private var pending: [UInt8] = []
     private var length: UInt64 = 0
 
-    mutating func update(_ data: Data) {
+    package init() {}
+
+    package mutating func update(_ data: Data) {
         length += UInt64(data.count)
         pending.append(contentsOf: data)
         let whole = pending.count / 64 * 64
@@ -33,7 +37,7 @@ struct SHA256Digest {
     }
 
     /// The digest as lower case hex.
-    func hex() -> String {
+    package func hex() -> String {
         var last = self
         let bits = length * 8
         var padding: [UInt8] = [0x80]

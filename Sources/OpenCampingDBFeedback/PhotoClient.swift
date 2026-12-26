@@ -1,0 +1,449 @@
+import Foundation
+import OpenCampingDBPlaces
+
+/// A photo's two files, both upright JPEGs.
+public struct PhotoFiles: Hashable, Sendable {
+    /// About 1600 px on the long side, up to 1.5 MB.
+    public var full: Data
+    /// About 400 px on the long side, up to 200 KB.
+    public var thumbnail: Data
+
+    public init(full: Data, thumbnail: Data) {
+        self.full = full
+        self.thumbnail = thumbnail
+    }
+}
+
+/// A photo's details.
+public struct PhotoDetails: Hashable, Sendable {
+    /// The point to keep in view when the photo is shown cropped, each value 0 to 1 from the top left.
+    public struct Focus: Hashable, Sendable {
+        public var x: Double
+        public var y: Double
+
+        public init(x: Double, y: Double) {
+            self.x = x
+            self.y = y
+        }
+
+        /// Rounded to 3 decimal places, as it is sent.
+        var json: JSON { .object(["x": .number(Validation.thousandths(x)), "y": .number(Validation.thousandths(y))]) }
+        var isValid: Bool { (0...1).contains(x) && (0...1).contains(y) }
+    }
+
+    public var focus: Focus?
+    /// Up to 200 characters. It is tidied onto one line.
+    public var caption: String?
+    /// The month it was taken, `YYYY-MM`. See `month(ofExif:)`.
+    public var taken: String?
+
+    public init(focus: Focus? = nil, caption: String? = nil, taken: String? = nil) {
+        self.focus = focus
+        self.caption = caption
+        self.taken = taken
+    }
+
+    private static let exifMonth = Pattern("^\\s*(\\d{4})[:-](\\d{2})")
+
+    /// The month in the Exif `DateTimeOriginal` of the original file, such as `2026:11:03 14:22:01`, or an ISO date.
+    /// Nil when it cannot be read, is before 1990 or is in the future.
+    public static func month(ofExif text: String, now: Date = Date()) -> String? {
+        guard let found = exifMonth.first(in: text) else { return nil }
+        let month = "\(found.groups[1]!)-\(found.groups[2]!)"
+        return Validation.takenProblem(month, now) == nil ? month : nil
+    }
+
+    /// What is wrong with the details, or empty when they can be sent.
+    public var problems: [String] {
+        var found: [String] = []
+        problems(of: json(&found), Date(), &found)
+        return found
+    }
+
+    func problems(of checked: JSONObject, _ now: Date, _ problems: inout [String]) {
+        if let caption = checked["caption"]?.string, let problem = Validation.captionProblem(caption) { problems.append("caption \(problem)") }
+        if let taken = checked["taken"]?.string, let problem = Validation.takenProblem(taken, now) { problems.append("taken \(problem)") }
+    }
+
+    /// As it is sent, or what is wrong with it.
+    func json(_ problems: inout [String]) -> JSONObject {
+        if let focus, !focus.isValid { problems.append("focus must have x and y, each a number from 0 to 1") }
+        let caption = caption.map(FeedbackText.tidyCaption) ?? ""
+        return JSONObject([("focus", focus.flatMap { $0.isValid ? $0.json : nil }), ("caption", caption.isEmpty ? nil : .string(caption)), ("taken", taken.map(JSON.string))])
+    }
+}
+
+/// What a photo upload came to.
+public enum PhotoResult: Hashable, Sendable {
+    /// The photo service has it, under this `pho_` id. It is private until it is accepted.
+    case sent(id: String)
+    /// Its new place has no id yet, so it goes on a later `flush`. Keep the files until `onPhotoSettled`.
+    case waiting
+    case rejected(httpStatus: Int, error: String?)
+    /// The service takes photos only from a newer version of the app.
+    case updateRequired(minimum: String?)
+    /// It was not sent. Keep the files and try again later, as photos are never queued.
+    case offline
+}
+
+/// What became of a photo that waited for its new place. The app can delete its files.
+public struct PhotoSettled: Hashable, Sendable {
+    public enum Outcome: Hashable, Sendable {
+        case sent(id: String, place: String)
+        /// The new place was dropped or refused.
+        case newPlaceDropped
+        /// `loadPhoto` gave nil.
+        case filesMissing
+        /// The files cannot be sent, such as one that is not a JPEG.
+        case invalidFiles
+        case rejected(httpStatus: Int, error: String?)
+        /// It waited longer than `maxQueueAge`.
+        case expired
+    }
+
+    /// The app's own key for the files.
+    public let key: String
+    /// The ref of the new place it waited for.
+    public let newPlace: String
+    public let outcome: Outcome
+}
+
+/// A pass for the photo server's `x-photo-pass` header, or why there is none.
+public enum PhotoPassResult: Hashable, Sendable {
+    case pass(String, expires: Date)
+    case rejected(httpStatus: Int, error: String?)
+    case offline
+}
+
+/// What a vote or a hero photo names.
+public enum PhotoTarget: Hashable, Sendable {
+    /// A published traveller photo, by its `pho_` id.
+    case photo(String)
+    /// A Wikimedia Commons file matched to the place, its name without `File:`.
+    case commons(String)
+
+    var field: (String, JSON?) {
+        switch self {
+        case .photo(let id): ("photo", .string(id))
+        case .commons(let file): ("commons", .string(file))
+        }
+    }
+}
+
+/// A traveller's vote on a photo.
+public enum PhotoVote: String, Hashable, Sendable, CaseIterable {
+    case helpful
+    case notHelpful = "not_helpful"
+    /// Takes back an earlier vote.
+    case none
+}
+
+/// A photo kept until its new place has an id.
+struct WaitingPhoto: Sendable {
+    let key: String
+    let newPlace: String
+    let contributor: String
+    let queuedAt: Double
+    let details: JSONObject
+
+    var json: JSON {
+        .object(JSONObject(
+            [("key", .string(key)), ("newPlace", .string(newPlace)), ("contributor", .string(contributor)), ("queuedAt", .number(queuedAt))] + details.keys.map { ($0, details[$0]) }))
+    }
+}
+
+extension WaitingPhoto {
+    init?(_ json: JSON) {
+        guard let key = json["key"]?.string, let newPlace = json["newPlace"]?.string, let contributor = json["contributor"]?.string, let queuedAt = json["queuedAt"]?.number else { return nil }
+        self.init(key: key, newPlace: newPlace, contributor: contributor, queuedAt: queuedAt, details: JSONObject(["focus", "caption", "taken"].map { ($0, json[$0]) }))
+    }
+}
+
+/// Sends photos of places to an app's own photo service. Open Camping DB
+/// itself holds none: the app's developer runs the service, with Open Camping
+/// DB's photo kit (see `docs/photos.md` in opencampingdb/feedback-engine).
+///
+/// Keep one client for the app. Every call that sends takes `consent`: pass true only once the traveller has agreed to the app's photo terms.
+public final class PhotoClient: Sendable {
+    /// What photos of a place still waiting for its id need.
+    public struct NewPlacePhotos: Sendable {
+        /// Where a new place stands: `FeedbackClient.newPlace(ref:)`.
+        public var status: @Sendable (String) async throws -> NewPlaceStatus
+        /// The files the app kept under a key, or nil when it no longer has them. When it throws, the photo stays for a later `flush`.
+        public var load: @Sendable (String) async throws -> PhotoFiles?
+        /// Called once for each photo that waited, when it was sent or dropped.
+        public var onSettled: @Sendable (PhotoSettled) async -> Void
+
+        public init(
+            status: @escaping @Sendable (String) async throws -> NewPlaceStatus, load: @escaping @Sendable (String) async throws -> PhotoFiles?, onSettled: @escaping @Sendable (PhotoSettled) async -> Void
+        ) {
+            self.status = status
+            self.load = load
+            self.onSettled = onSettled
+        }
+    }
+
+    let intake: Intake
+    private let newPlaces: NewPlacePhotos?
+    private let passes: Passes
+    private let waiting = WaitingUploads()
+
+    /// - Parameters:
+    ///   - options: The photo service's own endpoint and app key.
+    ///   - newPlaces: Needed to send photos of a place the traveller has just added.
+    /// - Throws: `FeedbackError.options` when an option cannot be used.
+    public init(_ options: FeedbackOptions, newPlaces: NewPlacePhotos? = nil) throws {
+        intake = try Intake(options, prefix: "ocdb.photos")
+        self.newPlaces = newPlaces
+        passes = Passes(intake)
+    }
+
+    // MARK: Uploads
+
+    /// Uploads a photo at once. Its metadata, such as where it was taken, is removed first (`JPEG.withoutMetadata`).
+    ///
+    /// - Parameter key: The app's own key for the files, up to 200 characters. Needed for a place with no id yet, whose photo goes on a later `flush`.
+    public func send(_ files: PhotoFiles, _ details: PhotoDetails = PhotoDetails(), of place: PlaceTarget, key: String? = nil, contributor: String, consent: Bool) async throws -> PhotoResult {
+        guard consent else { throw FeedbackError.consentRequired }
+        var problems: [String] = []
+        let checked = details.json(&problems)
+        let ref: String
+        switch place {
+        case .id(let id): return try await upload(files, checked, problems, id, contributor)
+        case .newPlace(let given): ref = given
+        }
+        var first: [String] = []
+        if !(1...Intake.maxRefLength).contains(ref.length) { first.append("place.newPlace must be the ref of a new_place report, 1 to \(Intake.maxRefLength) characters") }
+        if !(1...200).contains(key?.length ?? 0) { first.append("key must be the app's own key for the files, 1 to 200 characters, for a new place") }
+        problems = first + problems
+        if contributor.isEmpty { problems.append("contributor is required for photos") }
+        details.problems(of: checked, intake.date, &problems)
+        guard problems.isEmpty, let key else { throw FeedbackError.invalid(problems) }
+        guard let newPlaces else { throw FeedbackError.options("photos of a new place need the photo client's newPlaces") }
+        switch try await newPlaces.status(ref) {
+        case .sent(let id): return try await upload(files, checked, [], id, contributor)
+        case .dropped: throw FeedbackError.invalid(["the new place \(ref) was dropped, so its photo can't be sent"])
+        case .unknown: throw FeedbackError.invalid(["no new_place report with the ref \(ref) is queued or was sent"])
+        case .waiting: break
+        }
+        let photo = WaitingPhoto(key: key, newPlace: ref, contributor: contributor, queuedAt: intake.now, details: checked)
+        try await intake.serial { intake in
+            let photos = try await intake.waitingPhotos()
+            if !photos.contains(where: { $0.key == key }) { try await intake.writeWaitingPhotos(photos + [photo]) }
+        }
+        return .waiting
+    }
+
+    private func upload(_ files: PhotoFiles, _ details: JSONObject, _ problems: [String], _ place: String, _ contributor: String) async throws -> PhotoResult {
+        let full = JPEG.withoutMetadata(files.full)
+        let thumbnail = JPEG.withoutMetadata(files.thumbnail)
+        var found: [String] = []
+        if !JPEG.isJPEG(full) { found.append("full is not a JPEG") }
+        if !JPEG.isJPEG(thumbnail) { found.append("thumb is not a JPEG") }
+        if full.count > Validation.maxPhotoBytes { found.append("full is over \(Validation.maxPhotoBytes) bytes") }
+        if thumbnail.count > Validation.maxThumbnailBytes { found.append("thumb is over \(Validation.maxThumbnailBytes) bytes") }
+        if !(found + problems).isEmpty { throw FeedbackError.invalid(found + problems) }
+
+        let (fullHash, thumbnailHash) = (Hash.sha256(full), Hash.sha256(thumbnail))
+        let device = try await intake.deviceID()
+        var photo: JSONObject = [
+            "full_sha256": .string(fullHash), "full_bytes": .number(Double(full.count)), "thumb_sha256": .string(thumbnailHash), "thumb_bytes": .number(Double(thumbnail.count)),
+        ]
+        for key in details.keys { photo[key] = details[key] }
+        let meta: JSONObject = [
+            "type": .string("photo"), "place": .string(place), "contributor": .string(contributor), "device": .string(device), "app_version": .string(intake.options.appVersion), "consent": .bool(true),
+            "photo": .object(photo),
+        ]
+        let text: String
+        switch Validation.submission(.object(meta), now: intake.date) {
+        case .valid(let checked): text = JSON.object(checked).text
+        case .refused(let problems): throw FeedbackError.invalid(problems)
+        }
+        guard var headers = await intake.attestation(for: text) else { return .offline }
+        headers = await intake.jsonHeaders(headers)
+        headers["content-type"] = "application/octet-stream"
+        headers["x-photo-meta"] = Data(text.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        // The same for the same photo of the same place, so one sent again after a lost answer is not stored again.
+        headers["idempotency-key"] = Hash.sha256(Data("photo:\(place):\(contributor):\(device):\(fullHash):\(thumbnailHash)".utf8))
+        let request = FeedbackRequest(url: await intake.address("/v1/photos"), method: "POST", headers: headers, body: full + thumbnail)
+        guard let reply = await intake.reply(to: request, isLimited: false) else { return .offline }
+        if (200..<300).contains(reply.status) { return .sent(id: reply.answer?["id"]?.string ?? "") }
+        let error = reply.answer?["error"]?.string
+        if reply.status == 403, error == "app_update_required" { return .updateRequired(minimum: reply.answer?["minimum"]?.string) }
+        await intake.tellRefusal(reply)
+        return .rejected(httpStatus: reply.status, error: error)
+    }
+
+    /// Uploads the waiting photos whose new place now has an id. One that cannot go now stays, without holding up the rest.
+    private func uploadWaiting() async throws {
+        let photos = try await intake.serial { try await $0.waitingPhotos() }
+        var settled: Set<String> = []
+        // What is settled is taken off even when a later photo throws, so the app is told of each once.
+        var failure: (any Error)?
+        do {
+            for photo in photos {
+                guard let outcome = try await outcome(of: photo) else { continue }
+                settled.insert(photo.key)
+                await newPlaces?.onSettled(PhotoSettled(key: photo.key, newPlace: photo.newPlace, outcome: outcome))
+            }
+        } catch {
+            failure = error
+        }
+        if !settled.isEmpty {
+            try await intake.serial { [settled] intake in try await intake.writeWaitingPhotos(try await intake.waitingPhotos().filter { !settled.contains($0.key) }) }
+        }
+        if let failure { throw failure }
+    }
+
+    /// What became of a waiting photo, or nil when it stays.
+    private func outcome(of photo: WaitingPhoto) async throws -> PhotoSettled.Outcome? {
+        if intake.now - photo.queuedAt > intake.options.maxQueueAge * 1000 { return .expired }
+        guard let newPlaces else { return nil }
+        let place: String
+        switch try await newPlaces.status(photo.newPlace) {
+        case .waiting: return nil
+        case .dropped, .unknown: return .newPlaceDropped
+        case .sent(let id): place = id
+        }
+        let files: PhotoFiles
+        do {
+            guard let loaded = try await newPlaces.load(photo.key) else { return .filesMissing }
+            files = loaded
+        } catch {
+            return nil
+        }
+        let result: PhotoResult
+        do {
+            result = try await upload(files, photo.details, [], place, photo.contributor)
+        } catch FeedbackError.invalid {
+            return .invalidFiles
+        }
+        switch result {
+        case .sent(let id): return .sent(id: id, place: place)
+        case .rejected(let status, let error):
+            let isPassing = status == 429 || status == 408 || status >= 500 || error?.hasPrefix("attestation") == true
+            return isPassing ? nil : .rejected(httpStatus: status, error: error)
+        case .offline, .updateRequired, .waiting: return nil
+        }
+    }
+
+    // MARK: Passes
+
+    /// A pass to send in `x-photo-pass` with every photo request. It is kept until five minutes before it ends, so ask before each request.
+    ///
+    /// - Parameter renewing: Drops the kept pass, after the photo server answers `401 invalid_pass`.
+    public func photoPass(renewing: Bool = false) async throws -> PhotoPassResult { try await passes.pass(renewing: renewing) }
+
+    // MARK: Votes, reports and removals
+
+    /// Reports a published photo. Queued and tried again, like feedback.
+    @discardableResult
+    public func reportPhoto(_ photo: String, _ reason: PhotoReportReason, of place: String, contributor: String? = nil, consent: Bool, ref: String? = nil) async throws -> SubmitResult {
+        try await submit("photo_report", place, .object(["photo": .string(photo), "reason": .string(reason.rawValue)]), contributor, nil, consent, ref)
+    }
+
+    /// Votes on a photo. The traveller's latest vote counts. Keep their votes on the phone to show them.
+    @discardableResult
+    public func vote(_ vote: PhotoVote, for target: PhotoTarget, of place: String, contributor: String, consent: Bool, ref: String? = nil) async throws -> SubmitResult {
+        try await submit("photo_vote", place, .object(JSONObject([target.field, ("vote", .string(vote.rawValue))])), contributor, nil, consent, ref)
+    }
+
+    /// Asks for one of the contributor's own photos to be removed.
+    ///
+    /// - Parameter contributorProof: Needed when the app key has a proof key. It lives at most an hour, so make it right before the call.
+    @discardableResult
+    public func removePhoto(_ photo: String, of place: String, contributor: String, contributorProof: String? = nil, consent: Bool, ref: String? = nil) async throws -> SubmitResult {
+        try await submit("photo_removal", place, .object(["photo": .string(photo)]), contributor, contributorProof, consent, ref)
+    }
+
+    /// Asks for every photo from the contributor to be removed. Call it before deleting their account.
+    @discardableResult
+    public func erasePhotos(by contributor: String, contributorProof: String? = nil, consent: Bool, ref: String? = nil) async throws -> SubmitResult {
+        try await submit("photo_erasure", nil, nil, contributor, contributorProof, consent, ref)
+    }
+
+    /// Sets the place's hero photo for its verified owner, with the token from their approved claim, or clears it with nil. Sent at once.
+    @discardableResult
+    public func setHeroPhoto(_ target: PhotoTarget?, of place: String, token: String, consent: Bool) async throws -> String {
+        guard consent else { throw FeedbackError.consentRequired }
+        let hero = JSONObject([target?.field ?? ("none", .bool(true))])
+        return try await intake.sendNow(["place": .string(place), "token": .string(token), "photo_hero": .object(hero), "consent": .bool(true)], "photo_hero")["id"]?.string ?? ""
+    }
+
+    private func submit(_ type: String, _ place: String?, _ body: JSON?, _ contributor: String?, _ proof: String?, _ consent: Bool, _ ref: String?) async throws -> SubmitResult {
+        let input = JSONObject([("place", place.map(JSON.string) ?? .null), (type, body), ("contributor", contributor.map(JSON.string)), ("contributor_proof", proof.map(JSON.string))])
+        return try await intake.submit([Intake.Call(input: input, ref: ref, consent: consent)], type, waits: true)[0]
+    }
+
+    // MARK: The queue
+
+    /// Sends the queued items that are due, then the photos whose new place now has an id.
+    @discardableResult
+    public func flush(ignoringBackoff: Bool = false) async throws -> FlushResult {
+        let result = try await intake.flush(ignoresBackoff: ignoringBackoff)
+        try await waiting.run { try await self.uploadWaiting() }
+        return result
+    }
+
+    /// The number of items waiting to be sent, without waiting photos.
+    public func pending() async throws -> Int { try await intake.pending() }
+
+    /// How the queue stands. Photos waiting for a new place are in `waitingPhotoKeys` instead.
+    public func queueSummary() async throws -> QueueSummary { try await intake.summary() }
+
+    /// The `ref` of each item that is queued, or settled with `onAnswered` not finished yet.
+    public func queuedRefs() async throws -> [String] { try await intake.queuedRefs() }
+
+    /// The `key` of each photo still waiting for its new place. Keep those files.
+    public func waitingPhotoKeys() async throws -> [String] { try await intake.serial { try await $0.waitingPhotos().map(\.key) } }
+
+    /// Where each photo is, by the `pho_` ids they were sent under. A photo can leave `inData`: hidden after reports it is `held`, removed it is `refused`.
+    public func progress(_ ids: [String]) async throws -> [ContributionProgress] { try await intake.progress("/v1/photos/progress", ids, Validation.photoID) }
+}
+
+/// Runs one upload of the waiting photos at a time. A flush during one waits for it, so each photo is settled once.
+private actor WaitingUploads {
+    private var running: Task<Void, any Error>?
+
+    func run(_ work: @escaping @Sendable () async throws -> Void) async throws {
+        if let running { return try await running.value }
+        let task = Task { try await work() }
+        running = task
+        defer { running = nil }
+        try await task.value
+    }
+}
+
+/// The current photo pass, and the request for a new one.
+private actor Passes {
+    private let intake: Intake
+    private var current: (pass: String, expires: Date)?
+    private var request: Task<PhotoPassResult, any Error>?
+
+    init(_ intake: Intake) { self.intake = intake }
+
+    func pass(renewing: Bool) async throws -> PhotoPassResult {
+        if renewing { current = nil }
+        if let current, current.expires.timeIntervalSince(intake.date) > 300 { return .pass(current.pass, expires: current.expires) }
+        if let request { return try await request.value }
+        let task = Task { try await self.fetch() }
+        request = task
+        defer { request = nil }
+        return try await task.value
+    }
+
+    private func fetch() async throws -> PhotoPassResult {
+        let body = JSON.object([
+            "type": .string("photo_pass"), "device": .string(try await intake.deviceID()), "app_version": .string(intake.options.appVersion), "time": .string(Timestamp.text(intake.date)),
+        ]).text
+        guard let attestation = await intake.attestation(for: body) else { return .offline }
+        let request = FeedbackRequest(url: await intake.address("/v1/photos/pass"), method: "POST", headers: await intake.jsonHeaders(attestation), body: Data(body.utf8))
+        guard let reply = await intake.reply(to: request) else { return .offline }
+        if reply.status == 200, let pass = reply.answer?["pass"]?.string, let expires = reply.answer?["expires"]?.string.flatMap(Timestamp.date) {
+            current = (pass, expires)
+            return .pass(pass, expires: expires)
+        }
+        await intake.tellRefusal(reply)
+        return .rejected(httpStatus: reply.status, error: reply.answer?["error"]?.string)
+    }
+}
