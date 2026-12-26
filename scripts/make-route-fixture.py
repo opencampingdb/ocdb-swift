@@ -32,6 +32,13 @@ def nearest(route,p):
             if d<best[0]-1e-5: best=(d,at+t*L)
         at+=L
     return best
+def rest(route,start):
+    at=0
+    for i,(a,b) in enumerate(zip(route,route[1:])):
+        L=hav(a,b)
+        if at+L>=start: return [slerp(a,b,(start-at)/L if L else 0)]+route[i+1:]
+        at+=L
+    return []
 def near(p,km): 
     b=random.uniform(0,2*math.pi); d=km*math.sqrt(random.random())/R
     la=math.radians(p[0]); lb=math.asin(math.sin(la)*math.cos(d)+math.cos(la)*math.sin(d)*math.cos(b))
@@ -62,10 +69,12 @@ places=[{"id":"ocdb_01J00000000000000000000%03d"%(200+i),"name":None,"kind":kind
 cases=[]
 def case(name,within=None,start=None,kinds=None,groups=None,limit=None):
     r=routes[name]; w=5 if within is None else within; out=[]
-    for p in places:
+    if start: r=rest(r,start)
+    for p in places if r else []:
         d,a=nearest(r,(p['location']['lat'],p['location']['lon']))
         if abs(d-w)<1e-3 and w: raise SystemExit('too near the edge')
-        if d>w+1e-6 or a<(start or 0)-1e-6 or (kinds is not None and p['kind'] not in kinds) or (groups is not None and p['group'] not in groups): continue
+        a+=start or 0
+        if d>w+1e-6 or (kinds is not None and p['kind'] not in kinds) or (groups is not None and p['group'] not in groups): continue
         out.append((round(a,3),round(d,3),p['id']))
     out.sort()
     c={"route":name}
@@ -75,7 +84,7 @@ def case(name,within=None,start=None,kinds=None,groups=None,limit=None):
     cases.append(c)
 for n in routes:
     case(n); case(n,12)
-case('winding',0); case('winding',12,100); case('winding',12,100,None,None,3); case('winding',12,None,['campground']); case('winding',12,None,None,['utility']); case('winding',12,None,[]); case('winding',12,None,None,[]); case('winding',12,None,None,None,0); case('long legs',300); case('one point',25000)
+case('winding',0); case('winding',12,100); case('winding',12,100,None,None,3); case('winding, there and back',12,300); case('a loop',12,60); case('long legs',12,900); case('one point',12,1); case('winding',12,100000); case('winding',12,None,['campground']); case('winding',12,None,None,['utility']); case('winding',12,None,[]); case('winding',12,None,None,[]); case('winding',12,None,None,None,0); case('long legs',300); case('one point',25000)
 print([len(c['found']) for c in cases])
 def dump(o): return json.dumps(o,separators=(',',':'))
 with open(sys.argv[1],'w') as f:

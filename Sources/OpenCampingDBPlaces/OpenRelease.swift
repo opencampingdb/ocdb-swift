@@ -24,7 +24,8 @@ final class OpenRelease: Sendable {
     func searchIndex() throws -> SearchIndex {
         try index.withLock { index in
             if let index { return index }
-            let read = try SearchIndex(reading: connection)
+            // On a connection of its own, so other reads need not wait for it.
+            let read = try SearchIndex(reading: store.open(file))
             index = read
             return read
         }

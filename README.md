@@ -108,7 +108,7 @@ It throws `OpenError`, with a `reason`, when there is no copy and none could be 
 | | |
 | --- | --- |
 | `near(latitude:longitude:radiusKm:kinds:groups:limit:)` | Places within `radiusKm` (25) of a point, nearest first, at most `limit` (50). |
-| `along(_:withinKm:fromKm:kinds:groups:limit:)` | Places within `withinKm` (5) of a route, in the order a traveller passes them, at most `limit` (100). Give it the detailed line your routing service answers, as `Location`s. `distanceKm` is a straight line to the route, and `alongKm` how far along it. `fromKm` leaves out what the traveller has passed. |
+| `along(_:withinKm:fromKm:kinds:groups:limit:)` | Places within `withinKm` (5) of a route, in the order a traveller passes them, at most `limit` (100). Give it the detailed line your routing service answers, as `Location`s. `distanceKm` is a straight line to the route, and `alongKm` how far along it. With `fromKm`, it looks only at the route from that far along, such as from where the traveller is. |
 | `search(_:near:kinds:groups:limit:)` | Places by name, best match first, at most `limit` (20). See [Search by name](#search-by-name). |
 | `get(_:)` | The place with this id. A merged id leads to the place it was merged into. Nil when the id was removed. |
 | `resolveID(_:)` | The id a stored id points at now, or nil when it was removed. Use it to move a saved favourite or note. |

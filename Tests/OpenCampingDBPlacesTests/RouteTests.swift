@@ -30,21 +30,6 @@ import Testing
         }
     }
 
-    @Test func pagesThroughALongRoute() async throws {
-        let fixture = try object(fixture("along.json"))
-        let places = try await Opened(Edits(places: fixture["places"] as? [JSONObject])).places
-        let route = [Location(lat: -33.87, lon: 151.21), Location(lat: -31.95, lon: 141.47), Location(lat: -31.95, lon: 115.86)]
-        let all = try places.along(route, withinKm: 300)
-        var paged: [RoutePlace] = []
-        while true {
-            let page = try places.along(route, withinKm: 300, fromKm: paged.last?.alongKm ?? 0, limit: 4)
-            let new = page.filter { one in !paged.contains { $0.place.id == one.place.id } }
-            if new.isEmpty { break }
-            paged += new
-        }
-        #expect(paged == all && all.count > 10)
-    }
-
     @Test func passesOverRecordsThatCannotBeRead() async throws {
         let opened = try await Opened()
         let here = try #require(try opened.places.get(ID.namedCamp)).location
@@ -56,6 +41,7 @@ import Testing
     @Test func refusesWhatIsNotARoute() async throws {
         let places = try await Opened().places
         let here = Location(lat: -30, lon: 150)
+        #expect(try places.along([here], fromKm: 1).isEmpty)
         #expect(throws: PlacesError.self) { try places.along([]) }
         #expect(throws: PlacesError.self) { try places.along([here, Location(lat: -30, lon: 181)]) }
         #expect(throws: PlacesError.self) { try places.along([here, Location(lat: .nan, lon: 150)]) }

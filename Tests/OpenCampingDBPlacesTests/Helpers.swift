@@ -338,8 +338,8 @@ final class FaultyStore: FileStore, @unchecked Sendable {
     /// The pointer is written, then the write reports a failure.
     var failsPointerAfter = false
     var failsPointerRead = false
-    /// Seconds each unpacking takes longer.
-    var unpackDelay = 0.0
+    /// Called as each unpacking begins.
+    var beforeUnpack: () -> Void = {}
     var failsOpen: (String) -> Bool = { _ in false }
     let applied = Locked<[Int]>([])
     let written = Locked<[String]>([])
@@ -357,7 +357,7 @@ final class FaultyStore: FileStore, @unchecked Sendable {
     }
 
     override func gunzip(_ from: String, to name: String, limit: Int?) throws {
-        Thread.sleep(forTimeInterval: unpackDelay)
+        beforeUnpack()
         if failsUnpack { throw DownloadError(message: "no space left on device") }
         try super.gunzip(from, to: name, limit: limit)
     }

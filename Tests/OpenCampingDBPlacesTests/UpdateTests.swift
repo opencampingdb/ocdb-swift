@@ -545,15 +545,26 @@ private let manifest = manifestURL.absoluteString
     }
 
     @Test func startsANewRunForACallMadeWhileAStoppedOneEnds() async throws {
-        let first = try await Opened(faults: { $0.unpackDelay = 0.4 })
+        // The first run stops at its unpacking until the test lets it go on. Opening unpacks too, before that.
+        let (reached, goOn) = (Locked(false), Locked(true))
+        let first = try await Opened(faults: {
+            $0.beforeUnpack = {
+                reached.set(true)
+                while !goOn.value { Thread.sleep(forTimeInterval: 0.005) }
+            }
+        })
+        reached.set(false)
+        goOn.set(false)
         try first.server.publish(TestRelease(Edits(n: 2, places: release2Places())))
         let places = first.places
         let one = Task { await places.update() }
-        try await eventually { first.server.requests.count == 2 }
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await eventually { reached.value }
         one.cancel()
         try await Task.sleep(nanoseconds: 50_000_000)
-        #expect(await places.update() == updated2)
+        let two = Task { await places.update() }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        goOn.set(true)
+        #expect(await two.value == updated2)
         #expect(await one.value.message == "the update was stopped")
         #expect(first.folder.databases.count == 1)
     }

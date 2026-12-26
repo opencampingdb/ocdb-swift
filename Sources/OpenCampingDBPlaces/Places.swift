@@ -174,12 +174,11 @@ public final class Places: Sendable {
     ///   - route: The points of the line, in order, such as a routing service's geometry. Use its detailed line:
     ///     between two points the route is taken to run straight.
     ///   - withinKm: How far from the route to look, in kilometres.
-    ///   - fromKm: Only places at least this far along the route, such as how far the traveller has come. For more
-    ///     places than `limit`, ask again from the last one's `alongKm`: that place comes back first.
+    ///   - fromKm: Look only at the route from this far along it, such as how far the traveller has come.
     ///   - kinds: Only these kinds. Nil means every kind.
     ///   - groups: Only these groups, such as `.overnight` for places to stay. Nil means every group.
     ///   - limit: The most places to return, the first along the route.
-    /// - Returns: The places found, each once. One whose record cannot be read, which no release should hold, is left out.
+    /// - Returns: The places found, each once, where the route comes nearest to it. One whose record cannot be read, which no release should hold, is left out.
     /// - Throws: `PlacesError.invalidArgument` when the route has no points or a number is out of range.
     public func along(_ route: [Location], withinKm: Double = 5, fromKm: Double = 0, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 100) throws -> [RoutePlace] {
         guard !route.isEmpty else { throw PlacesError.invalidArgument("along: route must have at least one point") }
@@ -192,7 +191,7 @@ public final class Places: Sendable {
         if limit == 0 || kinds?.isEmpty == true || groups?.isEmpty == true { return [] }
 
         let release = current
-        let line = Route(route, withinKm: withinKm)
+        let line = Route(route, withinKm: withinKm, fromKm: fromKm)
         var found: [String: Route.Nearest] = [:]
         for part in line.parts {
             try locate(in: release, latitude: part.centre.lat, longitude: part.centre.lon, radiusKm: part.radiusKm, kinds: kinds, groups: groups) { id, location in
@@ -201,7 +200,7 @@ public final class Places: Sendable {
             }
         }
         var places: [RoutePlace] = []
-        for (id, nearest) in found.filter({ $0.value.alongKm >= fromKm }).sorted(by: { ($0.value.alongKm, $0.value.distanceKm, $0.key) < ($1.value.alongKm, $1.value.distanceKm, $1.key) }) {
+        for (id, nearest) in found.sorted(by: { ($0.value.alongKm, $0.value.distanceKm, $0.key) < ($1.value.alongKm, $1.value.distanceKm, $1.key) }) {
             if places.count == limit { break }
             guard let place = try readable(id, in: release) else { continue }
             places.append(RoutePlace(place: place, distanceKm: nearest.distanceKm, alongKm: nearest.alongKm))
@@ -218,7 +217,7 @@ public final class Places: Sendable {
     /// that starts with the text before that.
     ///
     /// The first search of each release reads the words of every place, which
-    /// takes a second or so on a phone and a few megabytes of memory. So call
+    /// takes a second or so on a phone and some 20 MB of memory. So call
     /// it on another thread than the main one. Later searches take a few milliseconds.
     ///
     /// - Parameters:
@@ -282,8 +281,8 @@ public final class Places: Sendable {
         var wanted: [SQLValue] = []
         for (column, values) in [("kind", kinds?.map(\.rawValue)), ("\"group\"", groups?.map(\.rawValue))] {
             guard let values else { continue }
-            // With `+`, SQLite looks by position first. It would otherwise read every place of the kind.
-            sql += " AND +\(column) IN (\(values.map { _ in "?" }.joined(separator: ", ")))"
+            // With `+`, SQLite looks by position. It would otherwise read every place of the kind, which is quicker only for a wide circle.
+            sql += " AND \(radiusKm < 300 ? "+" : "")\(column) IN (\(values.map { _ in "?" }.joined(separator: ", ")))"
             wanted += values.map(SQLValue.text)
         }
         for box in Geometry.boxes(latitude: latitude, longitude: longitude, radiusKm: radiusKm) {

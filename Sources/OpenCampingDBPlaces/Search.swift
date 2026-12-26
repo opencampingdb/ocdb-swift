@@ -35,36 +35,28 @@ struct SearchIndex: Sendable {
         let sql = """
             SELECT rowid, kind, "group", lat, lon, name, json_extract(record, '$.label.text'),
                    json_extract(record, '$.facts.address.suburb'), json_extract(record, '$.facts.locality.name'), json_extract(record, '$.facts.address.state')
-            FROM places WHERE rowid > ? AND CASE typeof(record) WHEN 'text' THEN json_valid(record) ELSE 0 END ORDER BY rowid LIMIT 5000
+            FROM places WHERE CASE typeof(record) WHEN 'text' THEN json_valid(record) ELSE 0 END ORDER BY rowid
             """
         var kindWords: [String: [UInt8]] = [:]
-        var last = Int64.min
-        while true {
-            // Some at a time, so other threads' calls get their turn on the connection.
-            var read = 0
-            _ = try connection.rows(sql, [.integer(last)]) { row in
-                read += 1
-                last = Int64(row.integer(0) ?? .max)
-                guard let kind = row.text(1), let group = row.text(2), let lat = row.number(3), let lon = row.number(4) else { return }
-                let name = words.count
-                if let text = row.text(5) { Self.fold(text, into: &words) }
-                let label = words.count
-                if let text = row.text(6) { Self.fold(text, into: &words) }
-                let other = words.count
-                if kindWords[kind] == nil {
-                    var folded: [UInt8] = []
-                    Self.fold(Kind(rawValue: kind).label, into: &folded)
-                    kindWords[kind] = folded
-                }
-                words += kindWords[kind] ?? []
-                for column in [7, 8, 9] as [Int32] {
-                    if let text = row.text(column) { Self.fold(text, into: &words) }
-                }
-                entries.append(Entry(
-                    row: last, kind: Self.number(kind, in: &kinds), group: Self.number(group, in: &groups), lat: lat, lon: lon,
-                    name: name, label: label, other: other, end: words.count))
+        _ = try connection.rows(sql) { row in
+            guard let id = row.integer(0), let kind = row.text(1), let group = row.text(2), let lat = row.number(3), let lon = row.number(4) else { return }
+            let name = words.count
+            if let text = row.text(5) { Self.fold(text, into: &words) }
+            let label = words.count
+            if let text = row.text(6) { Self.fold(text, into: &words) }
+            let other = words.count
+            if kindWords[kind] == nil {
+                var folded: [UInt8] = []
+                Self.fold(Kind(rawValue: kind).label, into: &folded)
+                kindWords[kind] = folded
             }
-            if read == 0 { return }
+            words += kindWords[kind] ?? []
+            for column in [7, 8, 9] as [Int32] {
+                if let text = row.text(column) { Self.fold(text, into: &words) }
+            }
+            entries.append(Entry(
+                row: Int64(id), kind: Self.number(kind, in: &kinds), group: Self.number(group, in: &groups), lat: lat, lon: lon,
+                name: name, label: label, other: other, end: words.count))
         }
     }
 
@@ -84,7 +76,7 @@ struct SearchIndex: Sendable {
     func search(_ text: String, near point: Location?, kinds: Set<Kind>?, groups: Set<PlaceGroup>?) -> [Found] {
         var folded: [UInt8] = []
         Self.fold(text, into: &folded)
-        let wanted = folded.split(separator: UInt8(ascii: " ")).map(Array.init)
+        let wanted = Array(Set(folded.split(separator: UInt8(ascii: " ")).map(Array.init)))
         if wanted.isEmpty { return [] }
         let kinds = kinds.map { Set($0.compactMap { self.kinds[$0.rawValue] }) }
         let groups = groups.map { Set($0.compactMap { self.groups[$0.rawValue] }) }
@@ -131,6 +123,8 @@ struct SearchIndex: Sendable {
 
     /// Adds the words of a text, each after a space: lower case, without
     /// accents or apostrophes, and "Mt" as "mount", which signs and maps write both ways.
+    private static let apostrophes: Set<UnicodeScalar> = ["'", "`", "\u{b4}", "\u{2018}", "\u{2019}", "\u{2bb}", "\u{2bc}", "\u{2032}"]
+
     static func fold(_ text: String, into words: inout [UInt8]) {
         var start: Int?
         func end(_ words: inout [UInt8]) {
@@ -152,17 +146,18 @@ struct SearchIndex: Sendable {
                 switch byte {
                 case 0x30...0x39, 0x61...0x7a: add(byte, &words)
                 case 0x41...0x5a: add(byte + 0x20, &words)
-                case UInt8(ascii: "'"): break
+                case UInt8(ascii: "'"), UInt8(ascii: "`"): break
                 default: end(&words)
                 }
             }
         } else {
+            let text = String(String.UnicodeScalarView(text.unicodeScalars.filter { !apostrophes.contains($0) }))
             for scalar in text.decomposedStringWithCompatibilityMapping.lowercased().unicodeScalars {
                 switch scalar.properties.generalCategory {
                 case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber, .letterNumber, .otherNumber:
                     for byte in String(scalar).utf8 { add(byte, &words) }
                 case .nonspacingMark, .spacingMark, .enclosingMark: break
-                default: if !["'", "\u{2018}", "\u{2019}"].contains(scalar) { end(&words) }
+                default: end(&words)
                 }
             }
         }
