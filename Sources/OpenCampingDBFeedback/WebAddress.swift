@@ -55,12 +55,12 @@ struct WebAddress {
         var labels: [String] = []
         for label in mapped(decoded).parts(between: ".") {
             if !label.utf8.allSatisfy({ $0 < 0x80 }) {
-                guard isInternational(label), let encoded = Punycode.encode(label) else { return nil }
+                guard !label.hasPrefix("xn--"), isInternational(label), let encoded = Punycode.encode(label) else { return nil }
                 labels.append("xn--\(encoded)")
             } else {
                 // A name already in its ASCII form must be the form of a real one.
                 if label.hasPrefix("xn--") {
-                    guard let name = Punycode.decode(label.dropFirst(4)), !name.utf8.allSatisfy({ $0 < 0x80 }), isInternational(name), mapped(name).isExactly(name) else { return nil }
+                    guard let name = Punycode.decode(label.dropFirst(4)), !name.isEmpty, isInternational(name), mapped(name).isExactly(name) else { return nil }
                 }
                 labels.append(label)
             }
