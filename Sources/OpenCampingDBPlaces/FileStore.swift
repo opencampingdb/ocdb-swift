@@ -61,8 +61,17 @@ class FileStore: @unchecked Sendable {
     /// damaged where no change was made would otherwise be copied from release to release.
     func apply(_ changesets: [String], to name: String) throws {
         try Changeset.apply(changesets.map(url), to: SQLiteConnection(path: url(name).path, readOnly: false))
-        let found = try open(name).rows("PRAGMA quick_check(1)") { $0.text(0) }.first ?? nil
-        guard found == "ok" else { throw Damaged(description: "the open database is damaged") }
+        try checkPages(of: name)
+    }
+
+    /// Reads a whole database and throws `Damaged` when its pages do not hold together.
+    func checkPages(of name: String) throws {
+        do {
+            let found = try open(name).rows("PRAGMA quick_check(1)") { $0.text(0) }.first ?? nil
+            guard found == "ok" else { throw Damaged(description: found ?? "it could not be checked") }
+        } catch let error as SQLiteError where error.isDamage {
+            throw Damaged(description: error.message)
+        }
     }
 
     /// The size in bytes and the SHA-256, as lower case hex, of a file.

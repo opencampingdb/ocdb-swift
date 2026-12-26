@@ -15,6 +15,9 @@ struct SQLiteError: Error, CustomStringConvertible {
     /// Whether the disk is full, or could not be read or written.
     var isStorage: Bool { [SQLITE_FULL, SQLITE_IOERR].contains(code & 0xff) }
 
+    /// Whether the disk is full.
+    var isFull: Bool { code & 0xff == SQLITE_FULL }
+
     /// Whether the file is not a database SQLite can read at all, or lacks a table, as against failing for a moment, as "database is locked".
     var isBroken: Bool { isDamage || message.contains("no such table") }
 

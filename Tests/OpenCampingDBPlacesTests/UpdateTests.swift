@@ -268,6 +268,41 @@ private let manifest = manifestURL.absoluteString
         #expect(!second.folder.files.contains("damaged.txt"))
     }
 
+    @Test func triesOnceAtLaunchToReplaceADamagedCopy() async throws {
+        let (folder, server, release, _) = try await damaged()
+        for launchNumber in 1...4 {
+            let (places, _) = try await launch(folder, server, checks: true, faults: { $0.failsUnpack = true })
+            if launchNumber == 2 { try await eventually { places.lastUpdate?.reason == .storage } } else { try await Task.sleep(nanoseconds: 50_000_000) }
+            #expect(throws: PlacesError.self) { try places.all() }
+            try await eventually { folder.files.contains("damaged.txt") }
+        }
+        #expect(server.requests == [manifest, release.databaseURL])
+        // Asked to, it tries again.
+        let (places, _) = try await launch(folder, server)
+        #expect(await places.update().status == .updated)
+        #expect(try places.all().count == 400)
+    }
+
+    @Test func refusesAPublishedDatabaseThatIsDamaged() async throws {
+        let (folder, _, _, _) = try await damaged()
+        let first = try await Opened()
+        var next = try TestRelease(Edits(n: 1, places: release2Places()))
+        // Its own release row and manifest agree, and so do its size and SHA-256.
+        let packed = try gzip(Data(contentsOf: folder.url.appendingPathComponent(folder.named())))
+        var entry = next.manifest["database"] as! JSONObject
+        (entry["bytes"], entry["sha256"], entry["unpacked_bytes"]) = (packed.count, sha256(packed), nil)
+        next.manifest["database"] = entry
+        next.files[next.databaseURL] = packed
+        try first.server.publish(next)
+        let empty = try TemporaryFolder()
+        #expect(await openFailure { _ = try await launch(empty, first.server) } == .failed(.parse))
+        // Not downloaded again until the manifest changes.
+        first.server.forgetRequests()
+        #expect(await openFailure { _ = try await launch(empty, first.server) } == .failed(.parse))
+        #expect(first.server.requests == [manifest])
+        #expect(empty.databases.isEmpty)
+    }
+
     @Test func neverCarriesDamageNoReadHasFoundIntoTheNextRelease() async throws {
         let (folder, server, release, records) = try await damaged()
         let next = try server.publish(TestRelease(Edits(n: 2, places: records, from: [release])))
