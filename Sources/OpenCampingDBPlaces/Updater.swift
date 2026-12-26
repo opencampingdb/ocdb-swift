@@ -41,7 +41,7 @@ actor Updater {
 
     private struct Checked: Codable {
         let checked_at: Double
-        /// True when the check failed for want of room.
+        /// True when the check found the disk full, or could not store its release.
         var full: Bool?
     }
 
@@ -76,7 +76,7 @@ actor Updater {
     private var hasUnreadPointer = false
     /// Whether the run under way has fetched the manifest.
     private var hasFetchedManifest = false
-    /// Whether the run under way failed for want of room.
+    /// Whether the run under way found the disk full, or could not store its release.
     private var hasRunOutOfRoom = false
     /// The connection of the release an unstored one took over from, while something still reads it.
     private weak var replaced: SQLiteConnection?
@@ -362,6 +362,8 @@ actor Updater {
             previous?.removeWhenClosed()
         } catch {
             storageError = Self.describe(error)
+            // The next launch opens the old copy, and would download the same release again at every check.
+            hasRunOutOfRoom = true
             // Only the last stored release may still be named, unless a write that failed took effect all the same.
             if isUnstored, let previous, isUnnamed(previous.file) { previous.removeWhenClosed() } else { replace(previous) }
         }
@@ -539,9 +541,13 @@ actor Updater {
     }
 
     /// Remembers that a read found a release's file damaged, so that this launch's next check, and the next launch, replace it.
-    func noteDamage(to release: OpenRelease) {
+    /// Written before the read throws, as the app may not outlive the error.
+    nonisolated func noteDamage(to release: OpenRelease) {
         release.markDamaged()
-        if current.value === release, recall(Key.damaged) != release.file + Key.triedSuffix { remember(release.file, as: Key.damaged) }
+        guard current.value === release else { return }
+        let noted = (try? store.read(Key.damaged)).flatMap { $0 }.map { String(decoding: $0, as: UTF8.self) }
+        if noted == release.file || noted == release.file + Key.triedSuffix { return }
+        try? store.write(Data(release.file.utf8), to: Key.damaged)
     }
 
     // MARK: The folder
@@ -598,7 +604,8 @@ actor Updater {
     }
 
     private func recall(_ key: String) -> String? {
-        if let held = remembered[key] { return held }
+        // Readers write the note of damage themselves, so it is read each time.
+        if key != Key.damaged, let held = remembered[key] { return held }
         let held = (try? store.read(key)).flatMap { $0 }.map { String(decoding: $0, as: UTF8.self) }
         remembered[key] = .some(held)
         return held

@@ -244,7 +244,7 @@ private let manifest = manifestURL.absoluteString
         do {
             let (places, _) = try await launch(folder, server)
             #expect(throws: PlacesError.self) { try places.search("camp") }
-            try await eventually { folder.files.contains("damaged.txt") }
+            #expect(folder.files.contains("damaged.txt"))
         }
         // With no signal, from the same release in the app.
         server.setOffline(true)
@@ -259,7 +259,7 @@ private let manifest = manifestURL.absoluteString
         do {
             let (places, _) = try await launch(second.folder, second.server)
             #expect(throws: PlacesError.self) { try places.all() }
-            try await eventually { second.folder.files.contains("damaged.txt") }
+            #expect(second.folder.files.contains("damaged.txt"))
         }
         let (places, _) = try await launch(second.folder, second.server, checks: true)
         try await eventually { places.lastUpdate != nil }
@@ -274,7 +274,7 @@ private let manifest = manifestURL.absoluteString
             let (places, _) = try await launch(folder, server, checks: true, faults: { $0.failsUnpack = true })
             if launchNumber == 2 { try await eventually { places.lastUpdate?.reason == .storage } } else { try await Task.sleep(nanoseconds: 50_000_000) }
             #expect(throws: PlacesError.self) { try places.all() }
-            try await eventually { folder.files.contains("damaged.txt") }
+            #expect(folder.files.contains("damaged.txt"))
         }
         #expect(server.requests == [manifest, release.databaseURL])
         // The same release in the app still replaces it, unless it is damaged too.
@@ -497,6 +497,8 @@ private let manifest = manifestURL.absoluteString
         try first.server.publish(TestRelease(Edits(n: 2, places: release2Places())))
         let (places, store) = try await launch(first.folder, first.server, faults: { $0.failsPointer = true })
         #expect(await places.update().stored == false)
+        // Launches wait a day, not an hour, as each would download it again.
+        #expect(try object(Data(contentsOf: first.folder.url.appendingPathComponent("last-check.json")))["full"] as? Bool == true)
         // Something still reads the release that was stored: its file stays until that is done.
         store.failsPointer = false
         let stored = try first.folder.named()

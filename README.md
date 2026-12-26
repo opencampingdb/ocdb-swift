@@ -67,7 +67,7 @@ The first launch unpacks it to the app's own folder, which takes a second or so.
 
 ## Updates
 
-With a copy on the device, `open` answers at once and then checks for a newer release without making you wait, at most once an hour, or once a day after a check that found the disk full. When there is one, it is swapped in and `onUpdate` hears of it: the same `Places` now answers from the new release, so show it again. With no copy at all, `open` downloads the whole database and waits for it.
+With a copy on the device, `open` answers at once and then checks for a newer release without making you wait, at most once an hour, or once a day after a check that found the disk full or could not store the release. When there is one, it is swapped in and `onUpdate` hears of it: the same `Places` now answers from the new release, so show it again. With no copy at all, `open` downloads the whole database and waits for it.
 
 An update usually downloads a few kilobytes of changes (a changeset), applies them to a copy of the database and checks the result. When there is no path of changesets from the open release, or one is damaged or does not apply, it downloads the whole database. The open copy is never written while the app reads it, and stays until the new one has been checked. So an update needs room for a second copy, about 165 MB, for a moment.
 

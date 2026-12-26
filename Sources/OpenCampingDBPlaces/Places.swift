@@ -277,8 +277,7 @@ public final class Places: Sendable {
             guard let next = rows.last?.0 else { return places.sorted { $0.id < $1.id } }
             // A damaged file can answer rows out of order, which would never end.
             guard next > last else {
-                release.markDamaged()
-                Task { [updater] in await updater.noteDamage(to: release) }
+                updater.noteDamage(to: release)
                 throw PlacesError.unreadable("the database could not be read: its rows are out of order")
             }
             last = next
@@ -343,7 +342,7 @@ public final class Places: Sendable {
         do {
             return try query()
         } catch let error as SQLiteError {
-            if error.isDamage { Task { [updater] in await updater.noteDamage(to: release) } }
+            if error.isDamage { updater.noteDamage(to: release) }
             throw PlacesError.unreadable("the database could not be read: \(error.message)")
         }
     }
