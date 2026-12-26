@@ -1,0 +1,55 @@
+import Foundation
+
+/// One open database file.
+///
+/// Whoever is reading holds it, so an update can swap in another without
+/// closing this one under them: the connection closes, and a file that has been
+/// replaced goes, when the last reader lets go.
+final class OpenRelease: Sendable {
+    let file: String
+    let info: ReleaseInfo
+    let connection: SQLiteConnection
+    private let store: FileStore
+
+    /// Opens a database and reads its release row, refusing a format or layout this package does not read.
+    init(_ file: String, in store: FileStore, source: ReleaseInfo.Source, layouts: [Int]) throws {
+        self.file = file
+        self.store = store
+        connection = try store.open(file)
+        info = try Self.info(connection, source, layouts)
+    }
+
+    /// Marks the file to be removed once nothing reads it.
+    func removeWhenClosed() {
+        connection.whenClosed { [store, file] in store.remove(file) }
+    }
+
+    private static func info(_ connection: SQLiteConnection, _ source: ReleaseInfo.Source, _ layouts: [Int]) throws -> ReleaseInfo {
+        let rows = try connection.rows("SELECT data_version, format_version, layout_version, format_minor, release, generated, licence, attribution FROM release WHERE id = 1") { row -> ReleaseInfo? in
+            guard let dataVersion = row.text(0), let format = row.integer(1), let layout = row.integer(2) else { return nil }
+            return ReleaseInfo(
+                dataVersion: dataVersion, formatVersion: format, formatMinor: row.integer(3) ?? 0, layoutVersion: layout,
+                release: row.text(4), generated: row.text(5), licence: row.text(6), attribution: row.text(7), source: source)
+        }
+        guard let info = rows.first ?? nil else { throw ReleaseError(problem: .parse, message: "the database has no release row") }
+        guard info.formatVersion <= Places.supportedFormatVersion else {
+            throw ReleaseError(problem: .format, message: "the database's format_version \(info.formatVersion) is newer than \(Places.supportedFormatVersion)")
+        }
+        guard layouts.contains(info.layoutVersion) else {
+            throw ReleaseError(problem: .format, message: "the database's layout_version \(info.layoutVersion) is not one this package reads")
+        }
+        return info
+    }
+}
+
+/// A value several threads share.
+final class Locked<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+
+    init(_ value: Value) { stored = value }
+
+    var value: Value { lock.withLock { stored } }
+    func set(_ value: Value) { withLock { $0 = value } }
+    func withLock<T>(_ body: (inout Value) throws -> T) rethrows -> T { try lock.withLock { try body(&stored) } }
+}

@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Test (Swift ${{ matrix.swift }}, Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Swift the package takes, and the newest.
+        swift: ["6.0", "latest"]
+    container: swift:${{ matrix.swift }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev zlib1g-dev
+      - run: swift build -Xswiftc -warnings-as-errors
+      - run: swift test
+
+  apple:
+    name: Test on macOS and the iOS Simulator, build the example
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift test
+      - name: Test on an iPhone simulator
+        run: |
+          id="$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')"
+          xcodebuild test -scheme ocdb-swift-Package -destination "id=$id" -quiet
+      - name: Download the release the example ships
+        run: swift run ocdb-bundle Examples/Nearby/Nearby/Release
+      - name: Build the example
+        run: xcodebuild build -project Examples/Nearby/Nearby.xcodeproj -scheme Nearby -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO -quiet
