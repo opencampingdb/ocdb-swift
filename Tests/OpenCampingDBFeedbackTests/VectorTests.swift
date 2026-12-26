@@ -4,7 +4,7 @@ import Testing
 
 @testable import OpenCampingDBFeedback
 
-/// What `@opencampingdb/feedback` answers, written by `scripts/make-feedback-vectors.mjs`.
+/// What `@opencampingdb/ocdb-js/feedback` answers, written by `scripts/make-feedback-vectors.mjs`.
 let vectors: JSON = {
     let file = ProcessInfo.processInfo.environment["OCDB_VECTORS"].map { URL(fileURLWithPath: $0) } ?? Bundle.module.url(forResource: "Fixtures/vectors", withExtension: "json")!
     return JSON(try! Data(contentsOf: file))!

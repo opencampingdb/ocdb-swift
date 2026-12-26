@@ -4,8 +4,8 @@ Read [Open Camping DB](https://github.com/opencampingdb/data) releases on iPhone
 
 | Library | What it does | In JavaScript |
 | --- | --- | --- |
-| `OpenCampingDBPlaces` | Reads the data, offline too | [`@opencampingdb/places`](https://github.com/opencampingdb/places-js) |
-| `OpenCampingDBFeedback` | Sends reports, reviews, checks and photos: see [Send feedback](#send-feedback) | [`@opencampingdb/feedback`](https://github.com/opencampingdb/feedback-engine/tree/main/packages/sdk) |
+| `OpenCampingDBPlaces` | Reads the data, offline too | [`@opencampingdb/ocdb-js/places`](https://github.com/opencampingdb/ocdb-js/blob/main/docs/places.md) |
+| `OpenCampingDBFeedback` | Sends reports, reviews, checks and photos: see [Send feedback](#send-feedback) | [`@opencampingdb/ocdb-js/feedback`](https://github.com/opencampingdb/ocdb-js/blob/main/docs/feedback.md) |
 
 Each does in Swift what the JavaScript package does. Neither has any dependencies.
 

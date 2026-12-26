@@ -1,8 +1,8 @@
-// Writes what @opencampingdb/feedback answers to many inputs, which the tests
+// Writes what @opencampingdb/ocdb-js/feedback answers to many inputs, which the tests
 // hold this package to: its checks and text, and whole sessions of its
 // clients against an intake that answers well and badly.
 //
-//   npm install --no-save @opencampingdb/feedback@0.48.0
+//   npm install --no-save @opencampingdb/ocdb-js@0.1.0
 //   node scripts/make-feedback-vectors.mjs [cases] [seed] [file]
 //
 // A bigger number of cases and another seed, written to another file, look
@@ -11,7 +11,7 @@
 
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import * as sdk from "@opencampingdb/feedback";
+import * as sdk from "@opencampingdb/ocdb-js/feedback";
 
 const count = Number(process.argv[2] ?? 60);
 const file = process.argv[4] ?? new URL("../Tests/OpenCampingDBFeedbackTests/Fixtures/vectors.json", import.meta.url);

@@ -2,7 +2,7 @@ import Foundation
 
 /// A regular expression that reads text as the JavaScript package's does.
 ///
-/// The checks here must answer as `@opencampingdb/feedback` and the intake do,
+/// The checks here must answer as `@opencampingdb/ocdb-js/feedback` and the intake do,
 /// so the patterns are the same, and `\d`, `\s` and `\b` mean what they mean
 /// there: ASCII digits, JavaScript's own list of spaces, and the edges of
 /// ASCII words. Foundation's engine reads all three as Unicode does.
