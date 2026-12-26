@@ -104,9 +104,8 @@ actor Updater {
         if let bundled = settings.bundled {
             do {
                 let stored = opened.release
-                let replacesDamaged = isDamageNew
                 let keepsPointer = opened.unopened != nil || opened.unread
-                if let copy = try await offload({ [store, settings] in try Self.openBundled(bundled, insteadOf: stored, replacesDamaged: replacesDamaged, namesIt: !keepsPointer, store, settings.layouts) }) {
+                if let copy = try await offload({ [store, settings] in try Self.openBundled(bundled, insteadOf: stored, namesIt: !keepsPointer, store, settings.layouts) }) {
                     opened.release = copy
                     // When the pointer could not be written, the stored copy it still names waits for the next check that can.
                     isUnstored = !keepsPointer && Self.pointer(in: store)?.file != copy.file
@@ -158,10 +157,10 @@ actor Updater {
     }
 
     /// Copies the bundled database into the folder and opens it. Nil when it is not known to be newer than the stored one.
-    private static func openBundled(_ bundled: BundledRelease, insteadOf stored: OpenRelease?, replacesDamaged: Bool, namesIt: Bool, _ store: FileStore, _ layouts: [Int]) throws -> OpenRelease? {
+    private static func openBundled(_ bundled: BundledRelease, insteadOf stored: OpenRelease?, namesIt: Bool, _ store: FileStore, _ layouts: [Int]) throws -> OpenRelease? {
         let manifest = try Manifest(json: Data(contentsOf: bundled.manifest))
         // One found damaged gives way to the same release too, once that is seen to be whole.
-        let isSame = replacesDamaged && stored?.info.dataVersion == manifest.release.dataVersion
+        let isSame = stored?.isDamaged == true && stored?.info.dataVersion == manifest.release.dataVersion
         if let stored, !stored.info.id.isOlder(than: manifest.release), !isSame { return nil }
         let file = newDatabaseName()
         do {

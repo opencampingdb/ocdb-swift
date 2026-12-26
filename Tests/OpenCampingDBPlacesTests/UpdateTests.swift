@@ -277,6 +277,13 @@ private let manifest = manifestURL.absoluteString
             try await eventually { folder.files.contains("damaged.txt") }
         }
         #expect(server.requests == [manifest, release.databaseURL])
+        // The same release in the app still replaces it, unless it is damaged too.
+        let bad = BundledRelease(manifest: try release.bundled().manifest, database: folder.url.appendingPathComponent(try folder.named()))
+        #expect(try await launch(folder, server, bundled: bad).places.info.source == .storage)
+        let copy = try TemporaryFolder()
+        for file in folder.files { try FileManager.default.copyItem(at: folder.url.appendingPathComponent(file), to: copy.url.appendingPathComponent(file)) }
+        #expect(try await launch(copy, server, bundled: release.bundled()).places.all().count == 400)
+
         // Asked to, it tries again.
         let (places, _) = try await launch(folder, server)
         #expect(await places.update().status == .updated)
