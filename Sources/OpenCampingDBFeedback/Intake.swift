@@ -28,6 +28,7 @@ actor Intake {
         var base = options.endpoint[...]
         while base.hasSuffix("/") { base = base.dropLast() }
         self.base = String(base)
+        guard URL(string: "\(base)/v1/feedback") != nil else { throw FeedbackError.options("endpoint is not a URL") }
     }
 
     func address(_ path: String) -> URL { URL(string: base + path)! }
@@ -37,6 +38,20 @@ actor Intake {
     // MARK: One at a time
 
     private var last: Task<Void, Never>?
+
+    /// Flushes run one at a time too, and use `serial` only to read and save the queue, never during a request, so a
+    /// new item is saved at once while a flush is under way.
+    private var lastFlush: Task<Void, Never>?
+
+    private func oneFlush<T: Sendable>(_ work: @escaping @Sendable (isolated Intake) async throws -> T) async throws -> T {
+        let before = lastFlush
+        let running = Task {
+            await before?.value
+            return try await work(self)
+        }
+        lastFlush = Task { _ = await running.result }
+        return try await running.value
+    }
 
     /// Runs `work` after every earlier one is done, whatever happens to the task that asked.
     ///
@@ -58,8 +73,7 @@ actor Intake {
 
     // MARK: Storage
 
-    /// An item in the queue. A class, so a send can note its next try on the item itself.
-    final class Item {
+    struct Item: Sendable {
         /// Kept across restarts and sent as the idempotency key, so an item the intake already took is not stored again.
         var key: String
         let ref: String?
@@ -82,7 +96,7 @@ actor Intake {
             self.waitsFor = waitsFor
         }
 
-        init?(_ json: JSON) {
+        init?(stored json: JSON) {
             guard let body = json["body"]?.object, body["type"]?.string != nil else { return nil }
             key = json["localId"]?.string ?? ""
             ref = json["ref"]?.string
@@ -125,10 +139,10 @@ actor Intake {
             if let tell = options.onQueueUnreadable { Task.detached { await tell(kept) } }
             return []
         }
-        let queue = list.compactMap(Item.init)
+        var queue = list.compactMap(Item.init(stored:))
         // Every item needs a key the intake takes. One without gets a new one, kept from now on.
-        let unkeyed = queue.filter { !Validation.idempotencyKey.matches($0.key) }
-        for item in unkeyed { item.key = newKey() }
+        let unkeyed = queue.indices.filter { !Validation.idempotencyKey.matches(queue[$0].key) }
+        for i in unkeyed { queue[i].key = newKey() }
         if !unkeyed.isEmpty { try await writeQueue(queue) }
         return queue
     }
@@ -238,12 +252,19 @@ actor Intake {
         return await reply(to: FeedbackRequest(url: address(path), method: "POST", headers: headers, body: Data(body.utf8)))
     }
 
-    /// Tells the app of a refused attestation. True when the answer is one.
+    private var refusals: [AttestationRefusal] = []
+
+    /// Keeps a refused attestation for `tellRefusals`. True when the answer is one.
     @discardableResult
-    func tellRefusal(_ reply: Reply) async -> Bool {
+    func noteRefusal(_ reply: Reply) -> Bool {
         guard let refusal = AttestationRefusal(status: reply.status, reply.answer) else { return false }
-        await options.onAttestationRejected?(refusal)
+        if options.onAttestationRejected != nil { refusals.append(refusal) }
         return true
+    }
+
+    /// Tells the app of refused attestations, once the send that met them is over, so the app may call the client.
+    func tellRefusals() async {
+        while !refusals.isEmpty { await options.onAttestationRejected?(refusals.removeFirst()) }
     }
 
     // MARK: Settling answers
@@ -251,39 +272,33 @@ actor Intake {
     private enum Settled {
         case sent(id: String, ItemDecision)
         case refused(Int)
-        /// Kept, and the flush stops.
-        case kept
+        /// Kept, and the flush stops. With the wait the intake asked for, in milliseconds.
+        case kept(wait: Double?)
     }
 
     /// What one item's answer means. No answer, 408, 429, 5xx and a refused assertion keep the item. The intake's own refusal drops it.
-    private func settle(_ item: Item, _ reply: Reply, tellsRefusal: Bool = true) async -> Settled {
+    private func settle(_ reply: Reply, notesRefusal: Bool = true) -> Settled {
         switch reply.status {
         // A 2xx without a readable body still means the intake has it.
         case 200..<300: return .sent(id: reply.answer?["id"]?.string ?? "", ItemDecision(reply.answer))
-        case 429:
-            if let seconds = reply.retryAfter, seconds.isFinite, seconds > 0 {
-                item.attempts += 1
-                item.nextAttemptAt = now + min(seconds * 1000, Self.longestIntakeWait)
-                item.intakeWaitUntil = item.nextAttemptAt
-            }
-            return .kept
-        case 408, 500...: return .kept
+        case 429: return .kept(wait: reply.retryAfter.flatMap { $0.isFinite && $0 > 0 ? min($0 * 1000, Self.longestIntakeWait) : nil })
+        case 408, 500...: return .kept(wait: nil)
         default: break
         }
         // The next try brings a fresh assertion or token. Any other 401, such as an unknown app key, drops the item.
         if AttestationRefusal(status: reply.status, reply.answer) != nil {
-            if tellsRefusal { await tellRefusal(reply) }
-            return .kept
+            if notesRefusal { noteRefusal(reply) }
+            return .kept(wait: nil)
         }
         let error = reply.answer?["error"]?.string
-        if reply.status == 401, error == "human_check_required" || error == "human_check_failed" { return .kept }
+        if reply.status == 401, error == "human_check_required" || error == "human_check_failed" { return .kept(wait: nil) }
         // Anything but the intake's own words, such as a firewall's page, says nothing about the item.
-        return error == nil ? .kept : .refused(reply.status)
+        return error == nil ? .kept(wait: nil) : .refused(reply.status)
     }
 
     private func sendOne(_ item: Item) async -> Settled {
-        guard let reply = await post("/v1/feedback", JSON.object(item.body).text, key: item.key) else { return .kept }
-        return await settle(item, reply)
+        guard let reply = await post("/v1/feedback", JSON.object(item.body).text, key: item.key) else { return .kept(wait: nil) }
+        return settle(reply)
     }
 
     private enum Batch {
@@ -296,25 +311,17 @@ actor Intake {
 
     private func sendBatch(_ items: [Item]) async -> Batch {
         let body = JSON.object(["items": .array(items.map { .object($0.body) }), "keys": .array(items.map { .string($0.key) })])
-        guard let reply = await post("/v1/feedback/batch", body.text) else { return .settled(items.map { _ in .kept }) }
+        guard let reply = await post("/v1/feedback/batch", body.text) else { return .settled(items.map { _ in .kept(wait: nil) }) }
         if reply.status == 404 || reply.status == 405 { return .noRoute }
-        if [400, 403, 413].contains(reply.status) { return reply.answer?["error"]?.string == nil ? .settled(items.map { _ in .kept }) : .refused }
-        var out: [Settled] = []
+        if [400, 403, 413].contains(reply.status) { return reply.answer?["error"]?.string == nil ? .settled(items.map { _ in .kept(wait: nil) }) : .refused }
         if reply.status == 200, let answers = reply.answer?["items"]?.array, answers.count == items.count {
-            for (item, answer) in zip(items, answers) {
-                guard let status = answer["status"]?.number.flatMap({ Int(exactly: $0) }) else {
-                    out.append(.kept)
-                    continue
-                }
-                out.append(await settle(item, Reply(status: status, answer: answer, retryAfter: answer["retry_after"]?.number)))
-            }
-        } else {
-            let isTaken = (200..<300).contains(reply.status)
-            for (i, item) in items.enumerated() {
-                out.append(await settle(item, isTaken ? Reply(status: reply.status, answer: nil, retryAfter: nil) : reply, tellsRefusal: i == 0))
-            }
+            return .settled(answers.map { answer in
+                guard let status = answer["status"]?.number.flatMap({ Int(exactly: $0) }) else { return .kept(wait: nil) }
+                return settle(Reply(status: status, answer: answer, retryAfter: answer["retry_after"]?.number))
+            })
         }
-        return .settled(out)
+        let isTaken = (200..<300).contains(reply.status)
+        return .settled(items.indices.map { settle(isTaken ? Reply(status: reply.status, answer: nil, retryAfter: nil) : reply, notesRefusal: $0 == 0) })
     }
 
     // MARK: Answers
@@ -361,86 +368,132 @@ actor Intake {
 
     /// Sends the due items in order, in batches, until one has to be tried again.
     func flush(ignoresBackoff: Bool = false) async throws -> FlushResult {
-        let result = try await serial { try await $0.flushQueue(ignoresBackoff) }
+        let result: Result<FlushResult, any Error>
+        do {
+            result = .success(try await oneFlush { try await $0.flushQueue(ignoresBackoff) })
+        } catch {
+            result = .failure(error)
+        }
+        await tellRefusals()
         await tellAnswers()
-        return result
+        return try result.get()
+    }
+
+    /// The items a flush is sending or has settled, which a full queue does not drop.
+    private var sending: Set<String> = []
+
+    /// A flush as it goes, by the items' keys, as the queue can be read from storage again while a request is under way.
+    private struct Flush: Sendable {
+        let start: Double
+        let ignoresBackoff: Bool
+        var done: Set<String> = []
+        var tried: Set<String> = []
+        /// What became of each item in this round.
+        var outcomes: [String: Answer.Outcome] = [:]
+        var sent = 0
+        var dropped = 0
+        var isStopped = false
     }
 
     private func flushQueue(_ ignoresBackoff: Bool) async throws -> FlushResult {
-        let queue = try await readQueue()
-        _ = try await readNewPlaces()
-        let start = now
-        mendTimes(queue, start)
-        var done: Set<ObjectIdentifier> = []
-        var tried: Set<ObjectIdentifier> = []
-        var (sent, dropped) = (0, 0)
-        var isStopped = false
+        defer { sending = [] }
+        var flush = Flush(start: now, ignoresBackoff: ignoresBackoff)
+        try await serial { [start = flush.start] in try await $0.mendTimes(start) }
         while true {
-            // Outcomes are recorded in queue order within each round.
-            var outcomes: [ObjectIdentifier: Answer.Outcome] = [:]
-            var due: [Item] = []
-            for item in queue where !done.contains(ObjectIdentifier(item)) && !tried.contains(ObjectIdentifier(item)) {
-                var unsent: Answer.Outcome?
-                if start - item.queuedAt > options.maxQueueAge * 1000 {
-                    unsent = .dropped
-                } else if let ref = item.waitsFor {
-                    // Still waiting for its new place: kept unsent, and never in the way of the items after it.
-                    guard let followed = cachedNewPlaces?[ref] else { continue }
-                    if let place = followed.place {
-                        item.body["place"] = .string(place)
-                        item.waitsFor = nil
-                    } else {
-                        unsent = .newPlaceDropped
-                    }
-                }
-                if let unsent {
-                    outcomes[ObjectIdentifier(item)] = unsent
-                    done.insert(ObjectIdentifier(item))
-                    dropped += 1
-                    continue
-                }
-                if let until = item.intakeWaitUntil, until <= start { item.intakeWaitUntil = nil }
-                let dueAt = ignoresBackoff ? item.intakeWaitUntil ?? 0 : item.nextAttemptAt
-                if !isStopped, dueAt <= start, due.count < options.maxBatchSize { due.append(item) }
-            }
-            let attempts = due.map(\.attempts)
+            let due: [Item]
+            (due, flush) = try await serial { [flush] in try await $0.nextDue(flush) }
             let results = await send(due)
-            for (item, result) in zip(due, results) {
-                let id = ObjectIdentifier(item)
-                tried.insert(id)
-                switch result {
-                case .sent(let answered, let decision):
-                    outcomes[id] = .sent(id: answered, decision)
-                    done.insert(id)
-                    sent += 1
-                case .refused(let status):
-                    outcomes[id] = .refused(httpStatus: status)
-                    done.insert(id)
-                    dropped += 1
-                case .kept: isStopped = true
-                }
-            }
-            for item in queue { if let outcome = outcomes[ObjectIdentifier(item)] { record(item, outcome) } }
-            for (i, result) in results.enumerated() {
-                // One the intake gave a wait has had its try counted.
-                if case .kept = result, due[i].attempts == attempts[i] {
-                    due[i].attempts += 1
-                    due[i].nextAttemptAt = start + Self.backoff(due[i].attempts, options.random())
-                }
-            }
+            flush = try await serial { [flush] in try await $0.settle(zip(due, results).map { ($0.key, $1) }, flush) }
             if results.isEmpty { break }
         }
-        let kept = queue.filter { !done.contains(ObjectIdentifier($0)) }
+        return try await serial { [flush] in try await $0.save(flush) }
+    }
+
+    /// The items to send in this round. Those too old, or whose new place was dropped, are settled unsent.
+    private func nextDue(_ given: Flush) async throws -> ([Item], Flush) {
+        var flush = given
+        var queue = try await readQueue()
+        let places = try await readNewPlaces()
+        flush.outcomes = [:]
+        var due: [Item] = []
+        for i in queue.indices where !flush.done.contains(queue[i].key) && !flush.tried.contains(queue[i].key) {
+            var unsent: Answer.Outcome?
+            if flush.start - queue[i].queuedAt > options.maxQueueAge * 1000 {
+                unsent = .dropped
+            } else if let ref = queue[i].waitsFor {
+                // Still waiting for its new place: kept unsent, and never in the way of the items after it.
+                guard let followed = places[ref] else { continue }
+                if let place = followed.place {
+                    queue[i].body["place"] = .string(place)
+                    queue[i].waitsFor = nil
+                } else {
+                    unsent = .newPlaceDropped
+                }
+            }
+            if let unsent {
+                flush.outcomes[queue[i].key] = unsent
+                flush.done.insert(queue[i].key)
+                flush.dropped += 1
+                continue
+            }
+            if let until = queue[i].intakeWaitUntil, until <= flush.start { queue[i].intakeWaitUntil = nil }
+            let dueAt = flush.ignoresBackoff ? queue[i].intakeWaitUntil ?? 0 : queue[i].nextAttemptAt
+            if !flush.isStopped, dueAt <= flush.start, due.count < options.maxBatchSize { due.append(queue[i]) }
+        }
+        cachedQueue = queue
+        sending.formUnion(due.map(\.key))
+        return (due, flush)
+    }
+
+    /// Records what became of a round's items, in queue order, and takes those that are settled out of the queue.
+    private func settle(_ results: [(key: String, Settled)], _ given: Flush) async throws -> Flush {
+        var flush = given
+        var kept: [String: Double?] = [:]
+        for (key, result) in results {
+            flush.tried.insert(key)
+            switch result {
+            case .sent(let id, let decision):
+                flush.outcomes[key] = .sent(id: id, decision)
+                flush.sent += 1
+            case .refused(let status):
+                flush.outcomes[key] = .refused(httpStatus: status)
+                flush.dropped += 1
+            case .kept(let wait):
+                kept.updateValue(wait, forKey: key)
+                flush.isStopped = true
+                sending.remove(key)
+                continue
+            }
+            flush.done.insert(key)
+        }
+        var queue = try await readQueue()
+        for i in queue.indices {
+            if let outcome = flush.outcomes[queue[i].key] { record(queue[i], outcome) }
+            guard let wait = kept[queue[i].key] else { continue }
+            queue[i].attempts += 1
+            if let wait {
+                queue[i].nextAttemptAt = now + wait
+                queue[i].intakeWaitUntil = queue[i].nextAttemptAt
+            } else {
+                queue[i].nextAttemptAt = flush.start + Self.backoff(queue[i].attempts, options.random())
+            }
+        }
+        cachedQueue = queue.filter { !flush.done.contains($0.key) }
+        return flush
+    }
+
+    private func save(_ flush: Flush) async throws -> FlushResult {
+        let kept = try await readQueue().filter { !flush.done.contains($0.key) }
         do {
             try await writeQueue(kept)
             try await writeNewPlaces()
         } catch {
             // With nothing settled, the failed save is the answer. Otherwise the outcomes stand, and a later save, or a
             // resend under the same key after a restart, puts the stored queue right.
-            if done.isEmpty { throw error }
+            if flush.done.isEmpty { throw error }
             cachedQueue = kept
         }
-        return FlushResult(sent: sent, dropped: dropped, remaining: kept.count)
+        return FlushResult(sent: flush.sent, dropped: flush.dropped, remaining: kept.count)
     }
 
     /// Sends items together, or one at a time up to the first that is kept.
@@ -463,8 +516,9 @@ actor Intake {
     }
 
     /// Mends times saved under a wrong clock, which would hold an item back for longer than any wait lasts.
-    private func mendTimes(_ queue: [Item], _ now: Double) {
-        for item in queue {
+    private func mendTimes(_ now: Double) async throws {
+        cachedQueue = try await readQueue().map { item in
+            var item = item
             if item.queuedAt > now {
                 item.queuedAt = now
                 item.nextAttemptAt = min(item.nextAttemptAt, now)
@@ -472,6 +526,7 @@ actor Intake {
             }
             item.nextAttemptAt = min(item.nextAttemptAt, now + (item.intakeWaitUntil == nil ? Self.longestBackoff : Self.longestIntakeWait))
             item.intakeWaitUntil = item.intakeWaitUntil.map { min($0, now + Self.longestIntakeWait) }
+            return item
         }
     }
 
@@ -527,11 +582,12 @@ actor Intake {
         if calls.isEmpty { return [] }
         let keys = try await serial { try await $0.queue(calls, type, waits: waits) }
         // Sending goes on when the caller's task is cancelled, as the items are saved.
-        let sending = Task { try await self.flush() }
+        let flushing = Task { try await self.flush() }
         if !waits { return keys.map { _ in .queued } }
-        let sent = await sending.result
+        // The items are saved, so a failed flush leaves them queued: an error here would have the app send them twice.
+        _ = await flushing.result
         awaited.subtract(keys)
-        let results = keys.map { key -> SubmitResult in
+        return keys.map { key -> SubmitResult in
             switch outcomes.removeValue(forKey: key) {
             case .sent(let id, let decision): .sent(id: id, decision)
             case .refused(let status): .rejected(httpStatus: status)
@@ -539,8 +595,6 @@ actor Intake {
             case nil: .queued
             }
         }
-        _ = try sent.get()
-        return results
     }
 
     private func queue(_ calls: [Call], _ type: String, waits: Bool) async throws -> [String] {
@@ -550,15 +604,18 @@ actor Intake {
         let items = try calls.map { try item(for: $0, type, device, queue) }
         queue += items
         let keys = items.map(\.key)
+        // Past the limit the oldest item goes, but never an erasure: when only erasures are left, they all stay.
+        // Items being sent are not counted, as they are on their way out.
+        var pushedOut: [Item] = []
+        while queue.filter({ !sending.contains($0.key) }).count > options.maxQueueLength,
+            let oldest = queue.firstIndex(where: { !Self.erasures.contains($0.type) && !sending.contains($0.key) })
+        { pushedOut.append(queue.remove(at: oldest)) }
+        try await writeQueue(queue)
         if waits { awaited.formUnion(keys) }
-        do {
-            while queue.count > options.maxQueueLength, let oldest = queue.firstIndex(where: { !Self.erasures.contains($0.type) }) { record(queue.remove(at: oldest), .dropped) }
-            try await writeQueue(queue)
-            try await writeNewPlaces()
-        } catch {
-            awaited.subtract(keys)
-            throw error
-        }
+        // Only once the save has gone through, as a failed one leaves these items in the queue.
+        for item in pushedOut { record(item, .dropped) }
+        // The items are saved, so a failure here is left to the next flush, which saves this again.
+        if !pushedOut.isEmpty { try? await writeNewPlaces() }
         return keys
     }
 
@@ -616,7 +673,7 @@ actor Intake {
             func date(_ milliseconds: Double?) -> Date? { milliseconds.map { Date(timeIntervalSince1970: $0 / 1000) } }
             let sendable = queue.filter { $0.waitsFor == nil }
             return QueueSummary(
-                items: queue.count, tried: queue.filter { $0.attempts > 0 }.count, oldestQueuedAt: date(queue.map(\.queuedAt).min()), mostAttempts: Int(queue.map(\.attempts).max() ?? 0),
+                items: queue.count, tried: queue.filter { $0.attempts > 0 }.count, oldestQueuedAt: date(queue.map(\.queuedAt).min()), mostAttempts: Int(min(max(queue.map(\.attempts).max() ?? 0, 0), 1_000_000)),
                 types: Set(queue.map(\.type)).sorted(), nextAttemptAt: date(sendable.map(\.nextAttemptAt).filter { $0 > now }.min()),
                 intakeWaitUntil: date(sendable.compactMap(\.intakeWaitUntil).filter { $0 > now }.max()), waitingForNewPlace: queue.count - sendable.count)
         }

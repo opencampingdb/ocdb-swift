@@ -13,11 +13,14 @@ public protocol FeedbackStorage: Sendable {
 public struct FileFeedbackStorage: FeedbackStorage {
     private let folder: URL
 
-    /// - Parameter folder: Where to keep the files. An `OpenCampingDBFeedback` folder in the app's Application Support by default.
+    /// - Parameter folder: Where to keep the files. An `OpenCampingDBFeedback` folder in the app's own folder in Application Support by default.
     public init(folder: URL? = nil) { self.folder = folder ?? Self.standard }
 
     private static var standard: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("OpenCampingDBFeedback", isDirectory: true)
+        // A Mac app outside the sandbox shares Application Support with every other, so the folder is under the app's own name.
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName, isDirectory: true)
+            .appendingPathComponent("OpenCampingDBFeedback", isDirectory: true)
     }
 
     private func file(_ key: String) -> URL {

@@ -235,6 +235,12 @@ public final class PhotoClient: Sendable {
     }
 
     private func upload(_ files: PhotoFiles, _ details: JSONObject, _ problems: [String], _ place: String, _ contributor: String) async throws -> PhotoResult {
+        let result = try await answer(files, details, problems, place, contributor)
+        await intake.tellRefusals()
+        return result
+    }
+
+    private func answer(_ files: PhotoFiles, _ details: JSONObject, _ problems: [String], _ place: String, _ contributor: String) async throws -> PhotoResult {
         let full = JPEG.withoutMetadata(files.full)
         let thumbnail = JPEG.withoutMetadata(files.thumbnail)
         var found: [String] = []
@@ -270,7 +276,7 @@ public final class PhotoClient: Sendable {
         if (200..<300).contains(reply.status) { return .sent(id: reply.answer?["id"]?.string ?? "") }
         let error = reply.answer?["error"]?.string
         if reply.status == 403, error == "app_update_required" { return .updateRequired(minimum: reply.answer?["minimum"]?.string) }
-        await intake.tellRefusal(reply)
+        await intake.noteRefusal(reply)
         return .rejected(httpStatus: reply.status, error: error)
     }
 
@@ -284,7 +290,7 @@ public final class PhotoClient: Sendable {
             for photo in photos {
                 guard let outcome = try await outcome(of: photo) else { continue }
                 settled.insert(photo.key)
-                await newPlaces?.onSettled(PhotoSettled(key: photo.key, newPlace: photo.newPlace, outcome: outcome))
+                await waiting.settle(PhotoSettled(key: photo.key, newPlace: photo.newPlace, outcome: outcome))
             }
         } catch {
             failure = error
@@ -314,7 +320,7 @@ public final class PhotoClient: Sendable {
         }
         let result: PhotoResult
         do {
-            result = try await upload(files, photo.details, [], place, photo.contributor)
+            result = try await answer(files, photo.details, [], place, photo.contributor)
         } catch FeedbackError.invalid {
             return .invalidFiles
         }
@@ -381,7 +387,11 @@ public final class PhotoClient: Sendable {
     @discardableResult
     public func flush(ignoringBackoff: Bool = false) async throws -> FlushResult {
         let result = try await intake.flush(ignoresBackoff: ignoringBackoff)
-        try await waiting.run { try await self.uploadWaiting() }
+        let uploads = await waiting.run { try await self.uploadWaiting() }
+        // Told once the uploads are over, so the app may flush again.
+        await intake.tellRefusals()
+        while let settled = await waiting.nextSettled() { await newPlaces?.onSettled(settled) }
+        try uploads.get()
         return result
     }
 
@@ -405,12 +415,20 @@ public final class PhotoClient: Sendable {
 private actor WaitingUploads {
     private var running: Task<Void, any Error>?
 
-    func run(_ work: @escaping @Sendable () async throws -> Void) async throws {
-        if let running { return try await running.value }
-        let task = Task { try await work() }
+    /// What the app has still to be told.
+    private var settled: [PhotoSettled] = []
+
+    func settle(_ photo: PhotoSettled) { settled.append(photo) }
+    func nextSettled() -> PhotoSettled? { settled.isEmpty ? nil : settled.removeFirst() }
+
+    func run(_ work: @escaping @Sendable () async throws -> Void) async -> Result<Void, any Error> {
+        if let running { return await running.result }
+        let task = Task {
+            defer { running = nil }
+            try await work()
+        }
         running = task
-        defer { running = nil }
-        try await task.value
+        return await task.result
     }
 }
 
@@ -425,11 +443,16 @@ private actor Passes {
     func pass(renewing: Bool) async throws -> PhotoPassResult {
         if renewing { current = nil }
         if let current, current.expires.timeIntervalSince(intake.date) > 300 { return .pass(current.pass, expires: current.expires) }
-        if let request { return try await request.value }
-        let task = Task { try await self.fetch() }
+        let task =
+            request
+            ?? Task {
+                defer { request = nil }
+                return try await fetch()
+            }
         request = task
-        defer { request = nil }
-        return try await task.value
+        let result = try await task.value
+        await intake.tellRefusals()
+        return result
     }
 
     private func fetch() async throws -> PhotoPassResult {
@@ -443,7 +466,7 @@ private actor Passes {
             current = (pass, expires)
             return .pass(pass, expires: expires)
         }
-        await intake.tellRefusal(reply)
+        await intake.noteRefusal(reply)
         return .rejected(httpStatus: reply.status, error: reply.answer?["error"]?.string)
     }
 }

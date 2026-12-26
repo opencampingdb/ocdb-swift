@@ -2,7 +2,7 @@
 // hold this package to: its checks and text, and whole sessions of its
 // clients against an intake that answers well and badly.
 //
-//   npm install --no-save @opencampingdb/feedback@0.47.0
+//   npm install --no-save @opencampingdb/feedback@0.48.0
 //   node scripts/make-feedback-vectors.mjs [cases] [seed] [file]
 //
 // A bigger number of cases and another seed, written to another file, look
@@ -275,7 +275,8 @@ const segment = (marker, payload) => [0xff, marker, (payload.length + 2) >> 8, (
 const ascii = (value) => [...Buffer.from(value, "latin1")];
 function jpeg() {
   const parts = [
-    segment(0xe0, ascii("JFIF\0abc")), segment(0xe1, ascii("Exif\0\0GPS")), segment(0xe1, ascii("http://ns.adobe.com/xap")), segment(0xe2, ascii("ICC_PROFILE\0x")), segment(0xe2, ascii("MPF\0x")), segment(0xed, ascii("Photoshop")), segment(0xfe, ascii("by Bob")),
+    segment(0xe0, ascii("JFIF\0\x01\x02\x01\0H\0H\0\0")), segment(0xe1, ascii("Exif\0\0GPS")), segment(0xe1, ascii("http://ns.adobe.com/xap")), segment(0xe2, ascii("ICC_PROFILE\0x")), segment(0xe2, ascii("MPF\0x")), segment(0xed, ascii("Photoshop")), segment(0xfe, ascii("by Bob")),
+    segment(0xe0, ascii("JFIF\0abc")), segment(0xe0, ascii("JFXX\0x")), segment(0xe2, ascii("FPXR\0")), segment(0xeb, ascii("JP")), segment(0xee, ascii("Adobe\0d")), segment(0xee, []), segment(0xef, ascii("x")),
     segment(0xc0, [8, 0, 10, 0, 20, 3]), segment(0xc4, [1, 2, 3]), [0xff], [0xff, 0xd0], [0xff, 0x01], [0, 1], segment(0xda, [1, 2]).concat([5, 0xff, 0, 6, 0xff, 0xd1, 7]),
   ];
   const bytes = [0xff, 0xd8, ...(random() < 0.9 ? parts[0] : []), ...some(parts, 7).flat(), ...(random() < 0.8 ? [0xff, 0xd9] : []), ...(random() < 0.3 ? pick([[0, 0], [0xff, 0xd8, 0xff, 0xe1], [0, 7]]) : [])];

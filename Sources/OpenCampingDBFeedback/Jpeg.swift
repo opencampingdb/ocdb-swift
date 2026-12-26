@@ -8,6 +8,8 @@ public enum JPEG {
         case multiPicture = "multi_picture"
         /// Bytes after the picture ends, often a second picture with its own Exif.
         case afterEnd = "after_end"
+        /// Any other application segment a decoder does not need, such as a maker's notes, C2PA content credentials or a thumbnail.
+        case other
         /// The file stops being JPEG segments that can be read. Decode and encode it again before sending it.
         case unreadable
     }
@@ -58,7 +60,8 @@ public enum JPEG {
     }
 
     /// The JPEG without its metadata: Exif and XMP (camera, time and often GPS position), IPTC, comments,
-    /// the multi-picture index and everything after the picture's end. The colour profile and the picture stay as they are.
+    /// the multi-picture index, every other application segment a decoder does not need and everything after the
+    /// picture's end. A damaged file, whose metadata stays `unreadable`, is cleaned only up to the damage. The colour profile and the picture stay as they are.
     ///
     /// `PhotoClient` does this to every photo it sends. Exif also holds which way up the photo is, so turn the pixels upright before.
     public static func withoutMetadata(_ data: Data) -> Data {
@@ -112,7 +115,7 @@ public enum JPEG {
                     isUnreadable = true
                     return
                 }
-                if let kind = Self.kind(bytes, marker, at + 4) { metadata.append((kind, at..<at + 2 + length)) }
+                if let kind = Self.kind(bytes, marker, at + 4..<at + 2 + length) { metadata.append((kind, at..<at + 2 + length)) }
                 at += 2 + length
                 guard marker == 0xda else { continue }
                 // Image data runs to the next marker that is not part of it.
@@ -132,13 +135,21 @@ public enum JPEG {
             }
         }
 
-        private static func kind(_ bytes: [UInt8], _ marker: UInt8, _ payload: Int) -> Metadata? {
+        /// Nil for what a decoder needs: every segment but comments and APP0 to APP15, a plain JFIF header, the
+        /// colour profile and Adobe's colour transform.
+        private static func kind(_ bytes: [UInt8], _ marker: UInt8, _ payload: Range<Int>) -> Metadata? {
+            func holds(_ text: String) -> Bool { bytes[payload].starts(with: text.utf8) }
             switch marker {
-            case 0xe1: bytes[payload...].starts(with: Array("Exif\0".utf8)) ? .exif : .xmp
-            case 0xed: .iptc
-            case 0xfe: .comment
-            case 0xe2 where bytes[payload...].starts(with: Array("MPF\0".utf8)): .multiPicture
-            default: nil
+            case 0xfe: return .comment
+            case 0xe1: return holds("Exif\0") ? .exif : .xmp
+            case 0xed: return .iptc
+            case 0xe2 where holds("MPF\0"): return .multiPicture
+            // 14 bytes is a JFIF header without a thumbnail, which may show what a crop took away.
+            case 0xe0 where holds("JFIF\0") && payload.count == 14: return nil
+            case 0xe2 where holds("ICC_PROFILE\0"): return nil
+            case 0xee where holds("Adobe"): return nil
+            case 0xe0...0xef: return .other
+            default: return nil
             }
         }
     }

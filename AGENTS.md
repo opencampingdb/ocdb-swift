@@ -32,7 +32,7 @@ node scripts/make-feedback-vectors.mjs 2500 7 /tmp/big.json && OCDB_VECTORS=/tmp
 - Nothing in a manifest, database or changeset may crash the app: check every length and size, and use no arithmetic that can overflow on a value that was downloaded.
 - One fact this version cannot read must not lose the place. Lists of strings are open (`OpenValue`), and the whole record stays on `Place.record`.
 - `OpenCampingDBFeedback` answers as `@opencampingdb/feedback` ([feedback-engine](https://github.com/opencampingdb/feedback-engine), `packages/sdk`) does, down to the words of each problem and the fields of the stored queue. A change to one goes in the other. It differs on purpose in three places: a held or refusal reason it does not know is kept as an open value, redirects are not followed, and an owner's fact or a report is made from typed values.
-- Never commit an app key, but for the public test key the integration guide gives. Nothing a traveller wrote goes in an error, log or `QueueSummary`.
+- Never commit an app key, but for the public test key the integration guide gives. Nothing a traveller wrote goes in an error, log or `QueueSummary`. The one exception is `OpeningHours.problem`, which names the characters that did not fit, to show to the traveller who typed them.
 - `Generated.swift` comes from the data repository's schema. Do not edit it: run `node scripts/generate-types.mjs <commit of opencampingdb/data>`.
 
 ## Versions and publishing

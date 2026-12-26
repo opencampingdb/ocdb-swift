@@ -33,11 +33,18 @@ public protocol FeedbackTransport: Sendable {
     func send(_ request: FeedbackRequest) async throws -> FeedbackResponse
 }
 
-/// Sends with a `URLSession` that keeps no cookies or cache.
+/// Sends with a `URLSession`.
 public struct URLSessionTransport: FeedbackTransport {
     private let session: URLSession
 
-    public init(session: URLSession = URLSession(configuration: .ephemeral)) { self.session = session }
+    /// - Parameter session: One that keeps no cookies or cache by default.
+    public init(session: URLSession? = nil) {
+        let plain = URLSessionConfiguration.ephemeral
+        plain.httpShouldSetCookies = false
+        plain.httpCookieStorage = nil
+        plain.urlCache = nil
+        self.session = session ?? URLSession(configuration: plain)
+    }
 
     public func send(_ request: FeedbackRequest) async throws -> FeedbackResponse {
         var sent = URLRequest(url: request.url, cachePolicy: .reloadIgnoringLocalCacheData)
@@ -46,7 +53,7 @@ public struct URLSessionTransport: FeedbackTransport {
         for (name, value) in request.headers { sent.setValue(value, forHTTPHeaderField: name) }
         let (body, response) = try await session.data(for: sent, delegate: RefusesRedirects())
         // Linux's URLSession does not ask RefusesRedirects, so check where the answer came from too.
-        guard let response = response as? HTTPURLResponse, response.url?.host == request.url.host, response.url?.scheme == request.url.scheme else {
+        guard let response = response as? HTTPURLResponse, response.url?.absoluteString.lowercased() == request.url.absoluteString.lowercased() else {
             throw URLError(.badServerResponse)
         }
         return FeedbackResponse(status: response.statusCode, retryAfter: response.value(forHTTPHeaderField: "Retry-After"), body: body)

@@ -42,6 +42,9 @@ public final class FeedbackClient: Sendable {
         -> [FactResult]
     {
         if let ref, !(1...90).contains(ref.length) { throw FeedbackError.invalid(["ref must be 1 to 90 characters"]) }
+        if let twice = facts.map(\.name).enumerated().first(where: { i, name in facts[..<i].contains { $0.name == name } }) {
+            throw FeedbackError.invalid(["\(twice.element) is given twice"])
+        }
         let calls = facts.map { fact in
             Intake.Call(
                 input: JSONObject([

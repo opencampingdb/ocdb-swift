@@ -41,9 +41,37 @@ extension FeedbackResponse {
 
 private actor Memory: FeedbackStorage {
     var values: [String: String] = [:]
+    var isFull = false
+    func fill(_ isFull: Bool) { self.isFull = isFull }
     func value(for key: String) -> String? { values[key] }
-    func set(_ value: String, for key: String) { values[key] = value }
+    func set(_ value: String, for key: String) throws {
+        if isFull { throw CocoaError(.fileWriteOutOfSpace) }
+        values[key] = value
+    }
+    /// The refs in the stored feedback queue.
+    var refs: [String?] { values["ocdb.feedback.queue"].flatMap { JSON($0)?.array }?.map { $0["ref"]?.string } ?? [] }
     func remove(_ key: String) { values[key] = nil }
+}
+
+/// An intake whose first request waits until `release`.
+private actor SlowIntake: FeedbackTransport {
+    private(set) var count = 0
+    private var held: CheckedContinuation<Void, Never>?
+
+    func send(_ request: FeedbackRequest) async -> FeedbackResponse {
+        count += 1
+        let id = count
+        if id == 1 { await withCheckedContinuation { held = $0 } }
+        return .json(202, ["id": .string("fb_\(String(repeating: "0", count: 25))\(id)")])
+    }
+
+    /// Waits for the first request.
+    func reached() async throws { while held == nil { try await Task.sleep(nanoseconds: 1_000_000) } }
+
+    func release() {
+        held?.resume()
+        held = nil
+    }
 }
 
 private actor Heard<T: Sendable> {
@@ -217,6 +245,89 @@ private func options(_ transport: any FeedbackTransport, _ storage: any Feedback
         #expect(await intake.requests.isEmpty)
     }
 
+    @Test(.timeLimit(.minutes(1))) func savesANewItemWhileAFlushWaitsForTheIntake() async throws {
+        let (intake, storage, heard) = (SlowIntake(), Memory(), Heard<Answer>())
+        var options = options(intake, storage)
+        options.maxQueueLength = 1
+        options.onAnswered = { await heard.hear($0) }
+        let client = try FeedbackClient(options)
+        async let first = client.report(.closed(), about: .id(place), consent: true, ref: "a")
+        try await intake.reached()
+        #expect(try await client.report(.closed(), about: .id(place), consent: true, ref: "b", wait: false) == .queued)
+        #expect(await storage.refs == ["a", "b"])
+        // A failed save meanwhile takes nothing from the flush. The item being sent is not dropped to make room.
+        await storage.fill(true)
+        await #expect(throws: CocoaError.self) { try await client.report(.closed(), about: .id(place), consent: true, ref: "x", wait: false) }
+        await storage.fill(false)
+        #expect(try await client.report(.closed(), about: .id(place), consent: true, ref: "c", wait: false) == .queued)
+        #expect(await storage.refs == ["a", "c"])
+        #expect(try await client.pending() == 2)
+        await intake.release()
+        guard case .sent = try await first else {
+            Issue.record("not sent")
+            return
+        }
+        let answers = try await heard.first(3)
+        #expect(answers.map(\.ref) == ["b", "a", "c"])
+        #expect(answers.first?.outcome == .dropped)
+        #expect(await intake.count == 2)
+        #expect(await storage.refs == [])
+    }
+
+    @Test func aFailedSaveNeitherLosesNorTellsWrongly() async throws {
+        let (storage, heard) = (Memory(), Heard<Answer>())
+        var options = options(Intakes([nil, nil, nil]), storage)
+        options.maxQueueLength = 1
+        options.onAnswered = { await heard.hear($0) }
+        // The save after the send fails. The item was saved before it, so it is queued.
+        options.attest = { _ in
+            await storage.fill(true)
+            return [:]
+        }
+        let client = try FeedbackClient(options)
+        #expect(try await client.report(.closed(), about: .id(place), consent: true, ref: "a") == .queued)
+        #expect(await storage.refs == ["a"])
+        await #expect(throws: CocoaError.self) { try await client.report(.closed(), about: .id(place), consent: true, ref: "b") }
+        await storage.fill(false)
+        #expect(try await client.queuedRefs() == ["a"])
+        await #expect(throws: CocoaError.self) { try await client.flush(ignoringBackoff: true) }
+        #expect(await heard.all.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func theAppsHooksMaySendAndFlush() async throws {
+        let (told, box) = (Heard<String>(), Heard<FeedbackClient>())
+        var options = options(Intakes([.json(401, ["error": "attestation_invalid"])]))
+        options.onAttestationRejected = { _ in
+            await told.hear("refused")
+            _ = try? await box.all[0].flush(ignoringBackoff: true)
+            _ = try? await box.all[0].report(.closed(), about: .id(place), consent: true, ref: "again")
+        }
+        options.onAnswered = {
+            await told.hear($0.ref ?? "")
+            if $0.ref == "a" { _ = try? await box.all[0].report(.closed(), about: .id(place), consent: true, ref: "after") }
+        }
+        let client = try FeedbackClient(options)
+        await box.hear(client)
+        guard case .sent = try await client.report(.closed(), about: .id(place), consent: true, ref: "a") else {
+            Issue.record("not sent")
+            return
+        }
+        #expect(await told.all == ["refused", "a", "after", "again"])
+    }
+
+    @Test func aFactGivenTwiceIsRefused() async throws {
+        let client = try FeedbackClient(options(Intakes()))
+        await #expect(throws: FeedbackError.invalid(["showers is given twice"])) {
+            try await client.reportFacts([Fact(.showers, true), Fact(.showers, false)], about: .id(place), consent: true)
+        }
+    }
+
+    @Test func aStoredCountPastAnIntegerIsRead() async throws {
+        let storage = Memory()
+        try await storage.set("[{\"localId\":\"x\",\"body\":{\"type\":\"check\"},\"attempts\":1e300}]", for: "ocdb.feedback.queue")
+        #expect(try await FeedbackClient(options(Intakes(), storage)).queueSummary().mostAttempts == 1_000_000)
+    }
+
     @Test func theAppsHooksMayCallTheClient() async throws {
         let heard = Heard<Int>()
         let box = Heard<FeedbackClient>()
@@ -293,6 +404,33 @@ private func options(_ transport: any FeedbackTransport, _ storage: any Feedback
         #expect(await settled.all == [PhotoSettled(key: "one", newPlace: "draft", outcome: .sent(id: "pho_1", place: id))])
         #expect(await intake.requests.count == 1)
         #expect(try await photos.waitingPhotoKeys().isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func theAppsHooksMayFlushAndAskAgain() async throws {
+        let (settled, refused, box) = (Heard<PhotoSettled>(), Heard<AttestationRefusal>(), Heard<PhotoClient>())
+        let refusal = FeedbackResponse.json(401, ["error": "attestation_invalid"])
+        let intake = Intakes([refusal, refusal, .json(200, ["pass": "p", "expires": .string(Timestamp.text(Date(timeIntervalSince1970: vectorsNow.timeIntervalSince1970 + 3600)))]), .json(202, ["id": "pho_1"])])
+        let isSent = Heard<Bool>()
+        var options = options(intake)
+        options.onAttestationRejected = {
+            await refused.hear($0)
+            _ = try? await box.all[0].photoPass()
+            _ = try? await box.all[0].flush()
+        }
+        let photos = try PhotoClient(
+            options,
+            newPlaces: .init(
+                status: { _ in await isSent.all.isEmpty ? .waiting : .sent(place: place) }, load: { [files] _ in files },
+                onSettled: {
+                    await settled.hear($0)
+                    _ = try? await box.all[0].flush()
+                }))
+        await box.hear(photos)
+        _ = try await photos.send(files, of: .newPlace(ref: "draft"), key: "one", contributor: contributor, consent: true)
+        await isSent.hear(true)
+        try await photos.flush()
+        #expect(await refused.all.count == 2)
+        #expect(await settled.all.map(\.outcome) == [.sent(id: "pho_1", place: place)])
     }
 
     @Test func uploadsHoldNoMetadataAndWaitAsLongAsTheyNeed() async throws {
