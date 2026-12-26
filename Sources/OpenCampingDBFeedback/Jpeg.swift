@@ -110,6 +110,11 @@ public enum JPEG {
                     end = at + 2
                     return
                 }
+                // A second picture before the first one's end.
+                if marker == 0xd8 {
+                    isUnreadable = true
+                    return
+                }
                 let length = at + 4 <= bytes.count ? Int(bytes[at + 2]) << 8 | Int(bytes[at + 3]) : 0
                 guard length >= 2, at + 2 + length <= bytes.count else {
                     isUnreadable = true
@@ -135,8 +140,8 @@ public enum JPEG {
             }
         }
 
-        /// Nil for what a decoder needs: every segment but comments and APP0 to APP15, a plain JFIF header, the
-        /// colour profile and Adobe's colour transform.
+        /// Nil for what a decoder needs: the frame, its tables and scans, a plain JFIF header, the colour profile and
+        /// Adobe's colour transform.
         private static func kind(_ bytes: [UInt8], _ marker: UInt8, _ payload: Range<Int>) -> Metadata? {
             func holds(_ text: String) -> Bool { bytes[payload].starts(with: text.utf8) }
             switch marker {
@@ -147,9 +152,13 @@ public enum JPEG {
             // 14 bytes is a JFIF header without a thumbnail, which may show what a crop took away.
             case 0xe0 where holds("JFIF\0") && payload.count == 14: return nil
             case 0xe2 where holds("ICC_PROFILE\0"): return nil
-            case 0xee where holds("Adobe"): return nil
-            case 0xe0...0xef: return .other
-            default: return nil
+            case 0xee where holds("Adobe") && payload.count <= 12: return nil
+            // Decoders read no JPG segment.
+            case 0xc8: return .other
+            // The number of lines and the restart interval, each of one length.
+            case 0xdc, 0xdd: return payload.count == 2 ? nil : .other
+            case 0xc0...0xcf, 0xda, 0xdb: return nil
+            default: return .other
             }
         }
     }

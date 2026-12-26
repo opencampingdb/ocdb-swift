@@ -17,6 +17,8 @@ actor Intake {
     private static let longestBackoff: Double = 6 * 3_600_000
     static let maxRefLength = 100
     static let maxProgressIDs = 100
+    /// What takes back each kind of contribution.
+    private static let erasure = ["review": "review_erasure", "photo_vote": "photo_erasure"]
     /// Kept when the queue is full: requests to erase or remove what a contributor sent.
     private static let erasures: Set<String> = ["review_erasure", "photo_erasure", "photo_removal"]
     /// Stands in for a new place's id in a waiting item, so the item validates. Never sent.
@@ -104,6 +106,19 @@ actor Intake {
         }
 
         var type: String { body["type"]?.string ?? "" }
+        var contributor: String? { body["contributor"]?.string }
+        /// When its next try is due. `ignoresBackoff` leaves only a wait the intake asked for, if it has not ended.
+        func dueAt(_ ignoresBackoff: Bool, _ now: Double) -> Double {
+            if ignoresBackoff { return intakeWaitUntil ?? 0 }
+            return nextAttemptAt
+        }
+
+        /// The place it is about, once that has an id.
+        fileprivate func placeID(_ places: [String: Followed]) -> String? {
+            if let waitsFor { return places[waitsFor]?.place }
+            return body["place"]?.string
+        }
+
         var isNewPlace: Bool { ref != nil && type == "report" && body["report"]?["kind"]?.string == "new_place" }
 
         var json: JSON {
@@ -152,7 +167,7 @@ actor Intake {
     }
 
     /// What became of a new place a ref names, kept so items queued later or after a restart can follow it.
-    private struct Followed {
+    fileprivate struct Followed {
         /// Its id, or nil when it was dropped.
         var place: String?
         var at: Double
@@ -194,7 +209,8 @@ actor Intake {
     private func device() async throws -> String {
         if let device = options.deviceID ?? cachedDevice { return device }
         let key = "\(prefix).device"
-        if let stored = try await options.storage.value(for: key), !stored.isEmpty {
+        // The intake refuses everything from an id that is not a UUID, so a damaged one is made again.
+        if let stored = try await options.storage.value(for: key), Validation.uuid.matches(stored) {
             cachedDevice = stored
             return stored
         }
@@ -225,10 +241,10 @@ actor Intake {
         return try? await withTimeLimit(options.timeout) { try await attest(AttestationRequest(body)) }
     }
 
-    /// The answer to a request, or nil when there was none in time.
-    func reply(to request: FeedbackRequest, isLimited: Bool = true) async -> Reply? {
+    /// The answer to a request, or nil when there was none in time. One with a limit of its own, an upload, stops when the caller's task is cancelled.
+    func reply(to request: FeedbackRequest, within limit: TimeInterval? = nil) async -> Reply? {
         let transport = options.transport
-        let response = isLimited ? try? await withTimeLimit(options.timeout) { try await transport.send(request) } : try? await transport.send(request)
+        let response = try? await withTimeLimit(limit ?? options.timeout, stopsWhenCancelled: limit != nil) { try await transport.send(request) }
         return response.map { response in
             Reply(status: response.status, answer: JSON(response.body), retryAfter: response.retryAfter.flatMap { Double($0.trimmed) })
         }
@@ -371,10 +387,11 @@ actor Intake {
     }
 
     /// Sends the due items in order, in batches, until one has to be tried again.
-    func flush(ignoresBackoff: Bool = false) async throws -> FlushResult {
+    /// With `onlyErasureOf`, it sends that contributor's request to erase their photos and nothing else, so no other item is in its way.
+    func flush(ignoresBackoff: Bool = false, onlyErasureOf contributor: String? = nil) async throws -> FlushResult {
         let result: Result<FlushResult, any Error>
         do {
-            result = .success(try await oneFlush { try await $0.flushQueue(ignoresBackoff) })
+            result = .success(try await oneFlush { try await $0.flushQueue(ignoresBackoff, onlyErasureOf: contributor) })
         } catch {
             result = .failure(error)
         }
@@ -390,6 +407,7 @@ actor Intake {
     private struct Flush: Sendable {
         let start: Double
         let ignoresBackoff: Bool
+        var onlyErasureOf: String?
         var done: Set<String> = []
         var tried: Set<String> = []
         /// What became of each item in this round.
@@ -397,11 +415,13 @@ actor Intake {
         var sent = 0
         var dropped = 0
         var isStopped = false
+        /// The requests to erase it has met, each as its type and contributor.
+        var erasing: Set<[String]> = []
     }
 
-    private func flushQueue(_ ignoresBackoff: Bool) async throws -> FlushResult {
+    private func flushQueue(_ ignoresBackoff: Bool, onlyErasureOf contributor: String?) async throws -> FlushResult {
         defer { sending = [] }
-        var flush = Flush(start: now, ignoresBackoff: ignoresBackoff)
+        var flush = Flush(start: now, ignoresBackoff: ignoresBackoff, onlyErasureOf: contributor)
         try await serial { [start = flush.start] in try await $0.mendTimes(start) }
         while true {
             let due: [Item]
@@ -420,10 +440,32 @@ actor Intake {
         let places = try await readNewPlaces()
         flush.outcomes = [:]
         var due: [Item] = []
+        // The places with an item kept back for a wait the intake asked for: those after it wait too, or an older report would follow its correction.
+        var held: Set<String> = []
+        // The last item due by its own time, for each place.
+        var lastDue: [String: Int] = [:]
+        for i in queue.indices where queue[i].dueAt(flush.ignoresBackoff, flush.start) <= flush.start {
+            if let place = queue[i].placeID(places) { lastDue[place] = i }
+        }
         for i in queue.indices where !flush.done.contains(queue[i].key) && !flush.tried.contains(queue[i].key) {
+            if Self.erasure.values.contains(queue[i].type), let contributor = queue[i].contributor { flush.erasing.insert([queue[i].type, contributor]) }
             var unsent: Answer.Outcome?
             if flush.start - queue[i].queuedAt > options.maxQueueAge * 1000 {
                 unsent = .dropped
+            } else if let erasure = Self.erasure[queue[i].type], let contributor = queue[i].contributor,
+                queue[(i + 1)...].contains(where: { $0.type == erasure && $0.contributor == contributor }) {
+                // Sent after the request to erase them, it would be a new review or vote.
+                unsent = .dropped
+            } else if let only = flush.onlyErasureOf, queue[i].type != "photo_erasure" || queue[i].contributor != only {
+                continue
+            } else if let erasure = Self.erasure[queue[i].type], let contributor = queue[i].contributor, flush.erasing.contains([erasure, contributor]) {
+                // The intake erases what it receives in the same second as the request, so this goes in a later flush than the one that sends it.
+                if let place = queue[i].placeID(places) { held.insert(place) }
+                continue
+            } else if queue[i].type == "photo_erasure", let contributor = queue[i].contributor, uploads[contributor] != nil {
+                // A photo on its way would arrive after the request, and stay. The end of the upload sends it.
+                hasHeldErasure = true
+                continue
             } else if let ref = queue[i].waitsFor {
                 // Still waiting for its new place: kept unsent, and never in the way of the items after it.
                 guard let followed = places[ref] else { continue }
@@ -441,8 +483,14 @@ actor Intake {
                 continue
             }
             if let until = queue[i].intakeWaitUntil, until <= flush.start { queue[i].intakeWaitUntil = nil }
-            let dueAt = flush.ignoresBackoff ? queue[i].intakeWaitUntil ?? 0 : queue[i].nextAttemptAt
-            if !flush.isStopped, dueAt <= flush.start, due.count < options.maxBatchSize { due.append(queue[i]) }
+            let place = queue[i].placeID(places)
+            // One held back by the client's own backoff goes with a later one about its place, and before it.
+            let goesAlong = queue[i].intakeWaitUntil == nil && place.flatMap { lastDue[$0] }.map { $0 > i } == true
+            guard goesAlong || queue[i].dueAt(flush.ignoresBackoff, flush.start) <= flush.start, place.map(held.contains) != true else {
+                if let place { held.insert(place) }
+                continue
+            }
+            if !flush.isStopped, due.count < options.maxBatchSize { due.append(queue[i]) }
         }
         cachedQueue = queue
         sending.formUnion(due.map(\.key))
@@ -480,6 +528,13 @@ actor Intake {
                 queue[i].intakeWaitUntil = queue[i].nextAttemptAt
             } else {
                 queue[i].nextAttemptAt = flush.start + Self.backoff(queue[i].attempts, options.random())
+            }
+        }
+        // Later ones about a kept one's place wait with it. One due sooner would take it along, and one that always fails would then stop every flush.
+        for i in queue.indices where kept[queue[i].key] != nil {
+            guard let place = queue[i].placeID(cachedNewPlaces ?? [:]) else { continue }
+            for j in queue.indices[(i + 1)...] where kept[queue[j].key] == nil && queue[j].placeID(cachedNewPlaces ?? [:]) == place {
+                queue[j].nextAttemptAt = max(queue[j].nextAttemptAt, queue[i].nextAttemptAt)
             }
         }
         cachedQueue = queue.filter { !flush.done.contains($0.key) }
@@ -578,13 +633,14 @@ actor Intake {
     }
 
     /// Checks every call, queues them all with one save, and sends them in one flush. Nothing is queued when any is refused.
-    func submit(_ calls: [Call], _ type: String, waits: Bool) async throws -> [SubmitResult] {
+    /// `alongside` runs once they are checked and before they are saved, with nothing else reading or saving meanwhile.
+    func submit(_ calls: [Call], _ type: String, waits: Bool, alongside: (@Sendable (isolated Intake) async throws -> Void)? = nil) async throws -> [SubmitResult] {
         for call in calls {
             if !call.consent { throw FeedbackError.consentRequired }
             if let ref = call.ref, !Self.isRef(ref) { throw FeedbackError.invalid(["ref must be a string of 1 to \(Self.maxRefLength) characters"]) }
         }
         if calls.isEmpty { return [] }
-        let keys = try await serial { try await $0.queue(calls, type, waits: waits) }
+        let keys = try await serial { try await $0.queue(calls, type, waits: waits, alongside) }
         // Sending goes on when the caller's task is cancelled, as the items are saved.
         let flushing = Task { try await self.flush() }
         if !waits { return keys.map { _ in .queued } }
@@ -601,11 +657,12 @@ actor Intake {
         }
     }
 
-    private func queue(_ calls: [Call], _ type: String, waits: Bool) async throws -> [String] {
+    private func queue(_ calls: [Call], _ type: String, waits: Bool, _ alongside: (@Sendable (isolated Intake) async throws -> Void)?) async throws -> [String] {
         var queue = try await readQueue()
         _ = try await readNewPlaces()
         let device = try await device()
         let items = try calls.map { try item(for: $0, type, device, queue) }
+        try await alongside?(self)
         queue += items
         let keys = items.map(\.key)
         // Past the limit the oldest item goes, but never an erasure: when only erasures are left, they all stay.
@@ -684,7 +741,34 @@ actor Intake {
         }
     }
 
-    // MARK: Waiting photos
+    // MARK: Photos
+
+    /// How many uploads are under way for each contributor. A request to erase their photos waits for them.
+    private var uploads: [String: Int] = [:]
+    private var hasHeldErasure = false
+
+    /// How many times each contributor asked for their photos to be erased, to tell whether it was while one was on its way.
+    private var photoErasures: [String: Int] = [:]
+    func photoErasures(by contributor: String) -> Int { photoErasures[contributor] ?? 0 }
+    func notePhotoErasure(by contributor: String) { photoErasures[contributor, default: 0] += 1 }
+
+    /// Whether a request to erase the contributor's photos is still queued. A photo sent before it would go with the others.
+    func isPhotoErasureQueued(by contributor: String) async throws -> Bool {
+        try await serial { try await $0.readQueue().contains { $0.type == "photo_erasure" && $0.contributor == contributor } }
+    }
+
+    /// Runs an upload. A request to erase the contributor's photos that was held back for it goes once it is over.
+    func uploading<T: Sendable>(for contributor: String, _ work: @Sendable () async throws -> T) async rethrows -> T {
+        uploads[contributor, default: 0] += 1
+        defer {
+            uploads[contributor] = uploads[contributor].flatMap { $0 > 1 ? $0 - 1 : nil }
+            if hasHeldErasure, uploads[contributor] == nil {
+                hasHeldErasure = false
+                Task { try? await self.flush() }
+            }
+        }
+        return try await work()
+    }
 
     /// The photos waiting for a new place's id. The app keeps the files.
     func waitingPhotos() async throws -> [WaitingPhoto] {

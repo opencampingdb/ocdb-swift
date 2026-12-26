@@ -2,7 +2,7 @@
 // hold this package to: its checks and text, and whole sessions of its
 // clients against an intake that answers well and badly.
 //
-//   npm install --no-save @opencampingdb/ocdb-js@0.1.0
+//   npm install --no-save @opencampingdb/ocdb-js@0.2.0
 //   node scripts/make-feedback-vectors.mjs [cases] [seed] [file]
 //
 // A bigger number of cases and another seed, written to another file, look

@@ -75,9 +75,14 @@ private final class RefusesRedirects: NSObject, URLSessionTaskDelegate {
 struct TimedOut: Error {}
 
 /// Runs `work`, giving up on it after `seconds` whether or not it stops when cancelled.
-func withTimeLimit<T: Sendable>(_ seconds: TimeInterval, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+/// It goes on when the caller's task is cancelled, unless `stopsWhenCancelled`.
+func withTimeLimit<T: Sendable>(_ seconds: TimeInterval, stopsWhenCancelled: Bool = false, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
     let race = Race<T>()
-    return try await withCheckedThrowingContinuation { race.start($0, seconds, work) }
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { race.start($0, seconds, work) }
+    } onCancel: {
+        if stopsWhenCancelled { race.cancel() }
+    }
 }
 
 /// Answers with whichever comes first, the work or its time limit.
@@ -85,6 +90,16 @@ private final class Race<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<T, any Error>?
     private var timer: Task<Void, Never>?
+    private var working: Task<Void, Never>?
+    private var isCancelled = false
+
+    func cancel() {
+        lock.lock()
+        isCancelled = true
+        let task = working
+        lock.unlock()
+        task?.cancel()
+    }
 
     func start(_ continuation: CheckedContinuation<T, any Error>, _ seconds: TimeInterval, _ work: @escaping @Sendable () async throws -> T) {
         lock.lock()
@@ -93,6 +108,8 @@ private final class Race<T: Sendable>: @unchecked Sendable {
         let working = Task {
             do { self.finish(.success(try await work())) } catch { self.finish(.failure(error)) }
         }
+        self.working = working
+        if isCancelled { working.cancel() }
         timer = Task {
             do { try await Task.sleep(nanoseconds: UInt64(min(seconds, 86400) * 1e9)) } catch { return }
             working.cancel()

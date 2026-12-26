@@ -140,6 +140,7 @@ private struct Player {
                     case .newPlaceDropped: ["status": .string("dropped"), "reason": .string("new_place_dropped")]
                     case .filesMissing: ["status": .string("dropped"), "reason": .string("photo_missing")]
                     case .expired: ["status": .string("dropped"), "reason": .string("expired")]
+                    case .erased: ["status": .string("dropped"), "reason": .string("erased")]
                     case .invalidFiles: ["status": .string("dropped"), "reason": .string("rejected"), "httpStatus": .number(0), "error": .string("invalid_files")]
                     case .rejected(let status, let error):
                         JSONObject([("status", .string("dropped")), ("reason", .string("rejected")), ("httpStatus", .number(Double(status))), ("error", error.map(JSON.string))])
@@ -233,7 +234,6 @@ private struct Player {
         case "reportPhoto": return try await submit("photo_report", [("photo_report", only("photo", "reason"))])
         case "votePhoto": return try await submit("photo_vote", [("photo_vote", only("photo", "commons", "vote"))])
         case "removePhoto": return try await submit("photo_removal", [("photo_removal", only("photo"))])
-        case "erasePhotos": return try await submit("photo_erasure", [])
         case "newPlace":
             switch try await intake.newPlace(args[0].string!) {
             case .waiting: return .object(["status": .string("waiting")])
@@ -264,6 +264,8 @@ private struct Player {
             case "flush": return json(try await client.flush(ignoringBackoff: input["ignoreBackoff"] == .bool(true)))
             case "queuedRefs":
                 return .object(["refs": .array(try await client.queuedRefs().map(JSON.string)), "waitingPhotoKeys": .array(try await client.waitingPhotoKeys().map(JSON.string))])
+            case "erasePhotos":
+                return json(try await client.erasePhotos(by: input["contributor"]?.string ?? "", contributorProof: input["contributorProof"]?.string, consent: input["consent"] == .bool(true), ref: input["ref"]?.string))
             case "progress": return json(try await client.progress(args[0].array!.map { $0.string! }))
             case "photoPass": return json(try await client.photoPass(renewing: input["renew"] == .bool(true)))
             case "setHeroPhoto":
