@@ -157,7 +157,11 @@ import FoundationNetworking
         #expect(worth([entry("a", "b", bytes: 99)]))
         #expect(!worth([entry("a", "b", bytes: 100)]))
         #expect(!worth([entry("a", "b", unpacked: 1000)]))
-        #expect(worth([entry("a", "b", unpacked: 1000), entry("b", "c", unpacked: nil)]))
+        // One whose size is not given could be of any, and is read whole into memory.
+        #expect(!worth([entry("a", "b"), entry("b", "c", unpacked: nil)]))
+        let large = ManifestFile(file: "", url: "", sha256: "", bytes: 100, unpackedBytes: 1 << 30)
+        #expect(ChangesetPath.isWorthTaking([entry("a", "b", unpacked: 32 << 20), entry("b", "c", unpacked: 32 << 20)], insteadOf: large))
+        #expect(!ChangesetPath.isWorthTaking([entry("a", "b", unpacked: 32 << 20), entry("b", "c", unpacked: 32 << 20 + 1)], insteadOf: large))
         #expect(worth(Array(repeating: entry("a", "b", bytes: 1, unpacked: 1), count: 50)))
         #expect(!worth(Array(repeating: entry("a", "b", bytes: 1, unpacked: 1), count: 51)))
     }

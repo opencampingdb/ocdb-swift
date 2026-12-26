@@ -126,13 +126,16 @@ struct SearchIndex: Sendable {
     private static let apostrophes: Set<UnicodeScalar> = ["'", "`", "\u{b4}", "\u{2018}", "\u{2019}", "\u{2bb}", "\u{2bc}", "\u{2032}"]
 
     /// Adds the words of a text, each after a space: lower case, without
-    /// accents or apostrophes, and "Mt" as "mount", which signs and maps write both ways.
+    /// accents or apostrophes, and "Mt" as "mount" and "BIG4" as "big 4", which signs and maps write both ways.
     static func fold(_ text: String, into words: inout [UInt8]) {
         var start: Int?
         func end(_ words: inout [UInt8]) {
             if let from = start, words[from...].elementsEqual("mt".utf8) {
                 words.removeLast(2)
                 words += "mount".utf8
+            } else if let from = start, words[from...].elementsEqual("big4".utf8) {
+                words.removeLast()
+                words += " 4".utf8
             }
             start = nil
         }

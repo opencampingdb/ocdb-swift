@@ -24,6 +24,8 @@ public final class Places: Sendable {
     public static let defaultManifestURL = URL(string: "https://github.com/opencampingdb/data/releases/latest/download/manifest.json")!
     /// `open` checks for a newer release at most this often: one hour, as the data repository asks. `update()` always checks.
     public static let checkInterval: TimeInterval = 60 * 60
+    /// How long `open` waits after a check that ran out of room, which downloads the same files each time.
+    static let checkIntervalWhenFull: TimeInterval = 24 * 60 * 60
 
     private let updater: Updater
 
@@ -49,6 +51,8 @@ public final class Places: Sendable {
     ///   - checksForUpdates: Whether to check for a newer release when there is
     ///     already a copy, at most once an hour (`checkInterval`). With false,
     ///     nothing is fetched unless there is no copy at all, and you call `update()` when you choose.
+    ///   - downloadsWhenMissing: Whether to download the latest release when there is no copy at all. With
+    ///     false, `open` throws an `OpenError` of `.noCopy` instead. With `checksForUpdates` false too, it makes no request.
     ///   - manifestURL: The manifest to follow. Must be https.
     ///   - downloader: Makes the requests. Defaults to `URLSession.shared`.
     ///   - onUpdate: Called with the result each time a check finishes, the
@@ -57,12 +61,13 @@ public final class Places: Sendable {
     ///   - rewriteURL: Changes a data file's url before it is fetched, for
     ///     example to go through your own server. The result must be https. The
     ///     manifest's own url for the file is checked first, and what is downloaded is always checked against the manifest.
-    /// - Throws: `OpenError` when there is no copy to open and none could be
+    /// - Throws: `OpenError` when there is no copy to open and none could be, or was to be,
     ///   downloaded, and `PlacesError.invalidArgument` for a `manifestURL` that is not https.
     public static func open(
         folder: URL? = nil,
         bundled: BundledRelease? = nil,
         checksForUpdates: Bool = true,
+        downloadsWhenMissing: Bool = true,
         manifestURL: URL = defaultManifestURL,
         downloader: any ReleaseDownloader = URLSessionDownloader(),
         // Before rewriteURL, as Swift gives an unlabelled trailing closure to the first parameter that takes one.
@@ -76,15 +81,15 @@ public final class Places: Sendable {
             throw OpenError(reason: .failed(.storage), message: "the folder could not be made: \(error.localizedDescription)")
         }
         let settings = Updater.Settings(bundled: bundled, manifestURL: manifestURL, rewriteURL: rewriteURL, downloader: downloader, onUpdate: onUpdate)
-        return try await open(store: store, settings: settings, checksForUpdates: checksForUpdates)
+        return try await open(store: store, settings: settings, checksForUpdates: checksForUpdates, downloadsWhenMissing: downloadsWhenMissing)
     }
 
-    static func open(store: FileStore, settings: Updater.Settings, checksForUpdates: Bool) async throws -> Places {
+    static func open(store: FileStore, settings: Updater.Settings, checksForUpdates: Bool, downloadsWhenMissing: Bool = true) async throws -> Places {
         guard Downloads(containing: settings.manifestURL.absoluteString) != nil else {
             throw PlacesError.invalidArgument("manifestURL must be https, with no user name or relative parts")
         }
         let updater = Updater(store: store, settings: settings)
-        try await updater.open(checksForUpdates: checksForUpdates)
+        try await updater.open(checksForUpdates: checksForUpdates, downloadsWhenMissing: downloadsWhenMissing)
         return Places(updater: updater)
     }
 
@@ -114,6 +119,8 @@ public final class Places: Sendable {
 
     /// Checks for a newer release and, when there is one, downloads, checks,
     /// stores and opens it. Never throws: the last good copy stays open when it fails.
+    ///
+    /// When a read has found the open copy damaged, it downloads the whole database, even of the same release.
     ///
     /// Once a day is plenty. Calls made while one runs share it. Cancelling
     /// the calling task stops the run, unless another call, or the check `open` started, is also waiting for it.
@@ -213,12 +220,13 @@ public final class Places: Sendable {
     /// Every word of `text` must start a word of the place's name, Label, kind,
     /// suburb, nearest town or state, in any order: "lake epp", "dump point
     /// broome". Capitals, accents and punctuation do not matter, and "Mt"
-    /// finds "Mount". A match on the name comes before the others, and one
+    /// finds "Mount" and "BIG4" finds "Big 4". A match on the name comes before the others, and one
     /// that starts with the text before that.
     ///
     /// The first search of each release reads the words of every place, which
     /// takes a second or so on a phone and some 20 MB of memory. So call
-    /// it on another thread than the main one. Later searches take a few milliseconds.
+    /// it on another thread than the main one, and only once: other searches wait for it, each holding
+    /// its thread. Searching for "" when the app has opened the release gets it done. Later searches take a few milliseconds.
     ///
     /// - Parameters:
     ///   - text: What the person typed. With no letters or digits in it, nothing is found.
@@ -236,9 +244,9 @@ public final class Places: Sendable {
 
         let release = current
         var places: [FoundPlace] = []
-        for found in try read({ try release.searchIndex() }).search(text, near: near, kinds: kinds, groups: groups) {
+        for found in try read(release, { try release.searchIndex() }).search(text, near: near, kinds: kinds, groups: groups) {
             if places.count == limit { break }
-            let record = try read { try release.connection.rows("SELECT record FROM places WHERE rowid = ?", [.integer(found.row)]) { $0.data(0) } }.first ?? nil
+            let record = try read(release) { try release.connection.rows("SELECT record FROM places WHERE rowid = ?", [.integer(found.row)]) { $0.data(0) } }.first ?? nil
             guard let place = record.flatMap({ try? Place(record: $0) }) else { continue }
             places.append(FoundPlace(place: place, distanceKm: found.distanceKm))
         }
@@ -248,7 +256,7 @@ public final class Places: Sendable {
     /// How many places the release holds.
     public func count() throws -> Int {
         let release = current
-        return try read { try release.connection.rows("SELECT count(*) FROM places") { $0.integer(0) ?? 0 } }.first ?? 0
+        return try read(release) { try release.connection.rows("SELECT count(*) FROM places") { $0.integer(0) ?? 0 } }.first ?? 0
     }
 
     /// Every place, by id.
@@ -263,10 +271,15 @@ public final class Places: Sendable {
         var last = Int.min
         while true {
             // A few at a time, and read into places afterwards, so other threads' calls get their turn on the connection.
-            let rows = try read {
+            let rows = try read(release) {
                 try release.connection.rows("SELECT rowid, record FROM places WHERE rowid > ? ORDER BY rowid LIMIT 500", [.integer(Int64(last))]) { ($0.integer(0) ?? .max, $0.data(1)) }
             }
             guard let next = rows.last?.0 else { return places.sorted { $0.id < $1.id } }
+            // A damaged file can answer rows out of order, which would never end.
+            guard next > last else {
+                updater.noteDamage(to: release)
+                throw PlacesError.unreadable("the database could not be read: its rows are out of order")
+            }
             last = next
             places += rows.compactMap { $0.1.flatMap { try? Place(record: $0) } }
         }
@@ -287,7 +300,7 @@ public final class Places: Sendable {
         }
         for box in Geometry.boxes(latitude: latitude, longitude: longitude, radiusKm: radiusKm) {
             let bounds = [box.south, box.north, box.west, box.east].map(SQLValue.real)
-            _ = try read { () throws -> [Void] in
+            _ = try read(release) { () throws -> [Void] in
                 try release.connection.rows(sql, bounds + wanted) { row in
                     guard let id = row.text(0), let lat = row.number(1), let lon = row.number(2) else { return }
                     use(id, Location(lat: lat, lon: lon))
@@ -297,7 +310,7 @@ public final class Places: Sendable {
     }
 
     private func resolve(_ id: String, in release: OpenRelease) throws -> String? {
-        try read {
+        try read(release) {
             if try !release.connection.rows("SELECT 1 FROM places WHERE id = ?", [.text(id)], { _ in }).isEmpty { return id }
             return try release.connection.rows("SELECT p.id FROM merged m JOIN places p ON p.id = m.merged_into WHERE m.id = ?", [.text(id)]) { $0.text(0) }.first ?? nil
         }
@@ -314,7 +327,7 @@ public final class Places: Sendable {
 
     /// A place's row, nil when there is none, holding its record, nil when that is not text.
     private func row(_ id: String, in release: OpenRelease) throws -> Data?? {
-        try read { try release.connection.rows("SELECT record FROM places WHERE id = ?", [.text(id)]) { $0.data(0) } }.first
+        try read(release) { try release.connection.rows("SELECT record FROM places WHERE id = ?", [.text(id)]) { $0.data(0) } }.first
     }
 
     private func data(_ id: String, in release: OpenRelease) throws -> Data? {
@@ -325,10 +338,11 @@ public final class Places: Sendable {
     }
 
     /// Runs a query, answering SQLite's errors as this package's own.
-    private func read<T>(_ query: () throws -> T) throws -> T {
+    private func read<T>(_ release: OpenRelease, _ query: () throws -> T) throws -> T {
         do {
             return try query()
         } catch let error as SQLiteError {
+            if error.isDamage { updater.noteDamage(to: release) }
             throw PlacesError.unreadable("the database could not be read: \(error.message)")
         }
     }

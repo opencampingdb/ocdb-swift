@@ -358,7 +358,7 @@ final class FaultyStore: FileStore, @unchecked Sendable {
 
     override func gunzip(_ from: String, to name: String, limit: Int?) throws {
         beforeUnpack()
-        if failsUnpack { throw DownloadError(message: "no space left on device") }
+        if failsUnpack { throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)) }
         try super.gunzip(from, to: name, limit: limit)
     }
 

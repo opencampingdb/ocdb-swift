@@ -15,11 +15,14 @@ struct SQLiteError: Error, CustomStringConvertible {
     /// Whether the disk is full, or could not be read or written.
     var isStorage: Bool { [SQLITE_FULL, SQLITE_IOERR].contains(code & 0xff) }
 
+    /// Whether the disk is full.
+    var isFull: Bool { code & 0xff == SQLITE_FULL }
+
     /// Whether the file is not a database SQLite can read at all, or lacks a table, as against failing for a moment, as "database is locked".
-    var isBroken: Bool {
-        let primary = code & 0xff
-        return primary == SQLITE_NOTADB || primary == SQLITE_CORRUPT || message.contains("no such table")
-    }
+    var isBroken: Bool { isDamage || message.contains("no such table") }
+
+    /// Whether the file is not what SQLite wrote, which trying again does not mend.
+    var isDamage: Bool { [SQLITE_NOTADB, SQLITE_CORRUPT].contains(code & 0xff) }
 }
 
 /// A value bound to a statement.
@@ -41,6 +44,10 @@ final class SQLiteConnection: @unchecked Sendable {
     private let lock = NSLock()
     private let handle: OpaquePointer
     private var closed: (@Sendable () -> Void)?
+    private var foundDamage = false
+
+    /// Whether a read has found the file itself damaged.
+    var isDamaged: Bool { lock.withLock { foundDamage } }
 
     /// Opens a file that exists.
     init(path: String, readOnly: Bool) throws {
@@ -87,8 +94,11 @@ final class SQLiteConnection: @unchecked Sendable {
         return SQLiteStatement(pointer: statement, connection: self)
     }
 
+    /// Called with the lock held.
     fileprivate func error(_ code: Int32) -> SQLiteError {
-        SQLiteError(code: code, message: String(cString: sqlite3_errmsg(handle)))
+        let error = SQLiteError(code: code, message: String(cString: sqlite3_errmsg(handle)))
+        if error.isDamage { foundDamage = true }
+        return error
     }
 
     fileprivate var changedRows: Int32 { sqlite3_changes(handle) }
