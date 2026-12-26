@@ -274,7 +274,7 @@ actor Updater {
         if result.stored == true { unopened = nil }
         // One that was stopped or could not fetch the manifest is not noted, or an app that lets go of its
         // Places early, or was opened with no signal, would not check again for an hour.
-        if hasFetchedManifest, !Task.isCancelled, let data = try? JSONEncoder().encode(Checked(checked_at: (Date().timeIntervalSince1970 * 1000).rounded(), full: hasRunOutOfRoom ? true : nil)) {
+        if hasFetchedManifest, !Task.isCancelled, let data = try? JSONEncoder().encode(Checked(checked_at: (Date().timeIntervalSince1970 * 1000).rounded(), full: hasRunOutOfRoom || isUnstored ? true : nil)) {
             // Without it the next opening checks again, which is harmless.
             try? store.write(data, to: Key.checked)
             if let open = current.value, open.isDamaged { remember(open.file + Key.triedSuffix, as: Key.damaged) }
@@ -374,7 +374,8 @@ actor Updater {
         isUnstored = storageError != nil
         remember(nil, as: Key.applyFailed)
         remember(nil, as: Key.databaseFailed)
-        if storageError == nil { remember(nil, as: Key.damaged) }
+        // A reader may already have found the new one damaged.
+        if storageError == nil, recall(Key.damaged) != release.file { remember(nil, as: Key.damaged) }
         let messages = [applyError.map { "the changesets did not apply (\($0)), so the whole database was downloaded" }, storageError].compactMap { $0 }
         return answer(.updated, stored: storageError == nil, message: messages.isEmpty ? nil : messages.joined(separator: "; "))
     }

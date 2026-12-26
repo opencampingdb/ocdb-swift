@@ -513,12 +513,16 @@ private let manifest = manifestURL.absoluteString
         let (places, store) = try await launch(first.folder, first.server, faults: { $0.failsPointer = true })
         #expect(await places.update().stored == false)
         // Launches wait a day, not an hour, as each would download it again.
-        #expect(try object(Data(contentsOf: first.folder.url.appendingPathComponent("last-check.json")))["full"] as? Bool == true)
+        let checked = first.folder.url.appendingPathComponent("last-check.json")
+        #expect(try object(Data(contentsOf: checked))["full"] as? Bool == true)
+        #expect(await places.update().status == .upToDate)
+        #expect(try object(Data(contentsOf: checked))["full"] as? Bool == true)
         // Something still reads the release that was stored: its file stays until that is done.
         store.failsPointer = false
         let stored = try first.folder.named()
         #expect(first.places.dataVersion == dataVersion(1))
         #expect(await places.update().status == .upToDate)
+        #expect(try object(Data(contentsOf: checked))["full"] == nil)
         #expect(try first.folder.named() != stored)
         #expect(try first.folder.databases == [first.folder.named()])
         #expect(try places.count() == 9)
