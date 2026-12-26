@@ -177,7 +177,7 @@ case .rejected(let status): print("Refused", status)
 }
 ```
 
-Everything but an owner's request or a photo is saved before it is sent, so nothing is lost offline. Call `flush()` when the app comes to the foreground. An item is dropped only when the intake itself refuses it, when it is over 30 days old, when the queue is over 100 items (the oldest goes, but never a request to erase something, and items being sent are not counted), or when the new place it waits for was dropped. `onAnswered` hears of each. A call throws `FeedbackError.invalid`, with every reason, when the intake would refuse the input, and then nothing is queued.
+Everything but an owner's request or a photo is saved before it is sent, so nothing is lost offline. Call `flush()` when the app comes to the foreground. An item is dropped only when the intake itself refuses it, when it is over 30 days old, when the queue is over 100 items (the oldest goes, but never a request to erase something, and items being sent are not counted), or when the new place it waits for was dropped. `onAnswered` hears of each. A review or vote written while an earlier request to erase that person's is unsent goes on a later `flush` than the request. A call throws `FeedbackError.invalid`, with every reason, when the intake would refuse the input, and then nothing is queued.
 
 ### `FeedbackClient`
 
@@ -245,7 +245,7 @@ let photos = try PhotoClient(
 let sent = try await photos.send(PhotoFiles(full: full, thumbnail: thumbnail), PhotoDetails(caption: "The river sites"), of: .id(place.id), contributor: contributor, consent: hasAgreed)
 ```
 
-Both files must be upright JPEGs, `full` about 1600 px and up to 1.5 MB, `thumbnail` about 400 px and up to 200 KB. Where and when a photo was taken, and all its other metadata, is removed before it leaves the phone. That needs a file that can be read to its end: when `JPEG.metadata(JPEG.withoutMetadata(file))` is not empty, the file is damaged, so decode it and encode it again first. A photo is sent at once: on `.offline`, keep the files and try again. `newPlaces` is needed only for photos of a place that has no id yet, which wait for a later `flush`.
+Both files must be upright JPEGs, `full` about 1600 px and up to 1.5 MB, `thumbnail` about 400 px and up to 200 KB. Where and when a photo was taken, and all its other metadata, is removed before it leaves the phone. That needs a file that can be read to its end: when `JPEG.metadata(JPEG.withoutMetadata(file))` is not empty, the file is damaged, so decode it and encode it again first. A photo is sent at once: on `.offline`, keep the files and try again. `erasePhotos` also takes that person's waiting photos off the list, and a photo of theirs is `.offline` while the request cannot be sent. `newPlaces` is needed only for photos of a place that has no id yet, which wait for a later `flush`.
 
 The client also has `photoPass`, `vote`, `reportPhoto`, `removePhoto`, `erasePhotos`, `setHeroPhoto` and `progress`.
 
