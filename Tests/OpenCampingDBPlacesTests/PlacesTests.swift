@@ -46,6 +46,17 @@ import Testing
         #expect(throws: PlacesError.self) { try places.get(ID.namedCamp) }
     }
 
+    @Test func readsPastRowsThatAreDamaged() async throws {
+        let first = try await Opened()
+        let file = first.folder.url.appendingPathComponent(try first.folder.named())
+        try makeDatabase(file, ["UPDATE places SET id = CAST(x'6fff' AS TEXT) WHERE id = '\(ID.farAway)'", "UPDATE places SET record = CAST(record AS BLOB) WHERE id = '\(ID.toilet)'"])
+        #expect(try first.places.all().count == 7)
+        #expect(try first.places.near(latitude: -35, longitude: 149, radiusKm: 5000).count == 6)
+        // The place is there, so nil, which says it was removed, would be wrong.
+        #expect(throws: PlacesError.self) { try first.places.get(ID.toilet) }
+        #expect(try first.places.resolveID(ID.toilet) == ID.toilet)
+    }
+
     @Test func refusesAPointThatIsNotOnTheEarth() async throws {
         let places = try await Opened().places
         #expect(throws: PlacesError.self) { try places.near(latitude: 91, longitude: 0) }

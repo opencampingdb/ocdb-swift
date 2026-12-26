@@ -173,7 +173,7 @@ public final class Places: Sendable {
         var near: [NearbyPlace] = []
         for (id, distance) in found.sorted(by: { ($0.value, $0.key) < ($1.value, $1.key) }) {
             if near.count == limit { break }
-            guard let data = try data(id, in: release), let place = try? Place(record: data) else { continue }
+            guard let place = try readable(id, in: release) else { continue }
             near.append(NearbyPlace(place: place, distanceKm: distance))
         }
         return near
@@ -193,13 +193,14 @@ public final class Places: Sendable {
     public func all() throws -> [Place] {
         let release = current
         var places: [Place] = []
-        var last = ""
+        // By rowid, which always moves on, whatever a damaged id holds.
+        var last = Int.min
         while true {
             // A few at a time, and read into places afterwards, so other threads' calls get their turn on the connection.
             let rows = try read {
-                try release.connection.rows("SELECT id, record FROM places WHERE id > ? ORDER BY id LIMIT 500", [.text(last)]) { ($0.text(0), $0.data(1)) }
+                try release.connection.rows("SELECT rowid, record FROM places WHERE rowid > ? ORDER BY rowid LIMIT 500", [.integer(Int64(last))]) { ($0.integer(0) ?? .max, $0.data(1)) }
             }
-            guard let next = rows.last?.0 else { return places }
+            guard let next = rows.last?.0 else { return places.sorted { $0.id < $1.id } }
             last = next
             places += rows.compactMap { $0.1.flatMap { try? Place(record: $0) } }
         }
@@ -216,8 +217,21 @@ public final class Places: Sendable {
         try data(id, in: release).map(Place.init(record:))
     }
 
+    /// The place, or nil when its record is not one that can be read. An error of the database itself still throws.
+    private func readable(_ id: String, in release: OpenRelease) throws -> Place? {
+        (try row(id, in: release) ?? nil).flatMap { try? Place(record: $0) }
+    }
+
+    /// A place's row, nil when there is none, holding its record, nil when that is not text.
+    private func row(_ id: String, in release: OpenRelease) throws -> Data?? {
+        try read { try release.connection.rows("SELECT record FROM places WHERE id = ?", [.text(id)]) { $0.data(0) } }.first
+    }
+
     private func data(_ id: String, in release: OpenRelease) throws -> Data? {
-        try read { try release.connection.rows("SELECT record FROM places WHERE id = ?", [.text(id)]) { $0.data(0) } }.first ?? nil
+        guard let row = try row(id, in: release) else { return nil }
+        // Not nil, which says the place was removed.
+        guard let record = row else { throw PlacesError.unreadable("the record of \(id) is not text") }
+        return record
     }
 
     /// Runs a query, answering SQLite's errors as this package's own.

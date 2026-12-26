@@ -46,6 +46,8 @@ public struct URLSessionDownloader: ReleaseDownloader {
     private func check(_ response: URLResponse, _ url: URL) throws {
         guard let response = response as? HTTPURLResponse else { throw DownloadError(message: "\(url): no HTTP answer") }
         guard (200...299).contains(response.statusCode) else { throw DownloadError(message: "\(url): HTTP \(response.statusCode)") }
+        // Linux's URLSession does not ask StaysOnHTTPS, so check where the answer came from too.
+        guard response.url?.isHTTPS == true else { throw DownloadError(message: "\(url): redirected to an address that is not https") }
     }
 }
 

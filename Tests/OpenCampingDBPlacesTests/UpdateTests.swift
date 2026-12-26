@@ -24,7 +24,7 @@ private let manifest = manifestURL.absoluteString
         #expect(try first.places.get(ID.namedCamp)?.name == "Wattle Flat Camping Area")
         #expect(try first.places.near(latitude: -35, longitude: 149, radiusKm: 1).count == 2)
         #expect(first.places.info.source == .download)
-        #expect(first.folder.files == ["database.json", "last-check.json", try first.folder.named()].sorted())
+        #expect(try first.folder.files == first.folder.expected())
 
         first.server.setOffline(true)
         let (reopened, _) = try await launch(first.folder, first.server)
@@ -179,7 +179,7 @@ private let manifest = manifestURL.absoluteString
         let full = whole.files[whole.databaseURL]!
         first.server.serve(whole.databaseURL, full.prefix(100))
         #expect(await first.places.update().reason == .checksum)
-        #expect(first.folder.files == ["database.json", "last-check.json", try first.folder.named()].sorted())
+        #expect(try first.folder.files == first.folder.expected())
         // A download that stopped short is tried again.
         first.server.serve(whole.databaseURL, full)
         #expect(await first.places.update().status == .updated)
@@ -288,11 +288,43 @@ private let manifest = manifestURL.absoluteString
         try first.server.publish(TestRelease(Edits(n: 2, places: release2Places())))
         let (places, store) = try await launch(first.folder, first.server, faults: { $0.failsPointer = true })
         #expect(await places.update().stored == false)
+        // Something still reads the release that was stored: its file stays until that is done.
         store.failsPointer = false
+        let stored = try first.folder.named()
+        #expect(first.places.dataVersion == dataVersion(1))
         #expect(await places.update().status == .upToDate)
-        #expect(first.folder.databases == [try first.folder.named()])
+        #expect(try first.folder.named() != stored)
+        #expect(try first.folder.databases == [first.folder.named()])
         #expect(try places.count() == 9)
         #expect(try await launch(first.folder, first.server).places.dataVersion == dataVersion(2))
+    }
+
+    @Test func removesUnstoredReleasesOnceALaterOneIsStored() async throws {
+        let first = try await Opened()
+        let (places, store) = try await launch(first.folder, first.server, faults: { $0.failsPointer = true })
+        for n in 2...3 {
+            try first.server.publish(TestRelease(Edits(n: n)))
+            #expect(await places.update().stored == false)
+        }
+        // Release 2 was never named, so only the stored release 1 and the open release 3 are kept.
+        #expect(first.folder.databases.count == 2)
+        store.failsPointer = false
+        try first.server.publish(TestRelease(Edits(n: 4)))
+        #expect(await places.update().stored == true)
+        #expect(try first.folder.databases == [first.folder.named()])
+    }
+
+    @Test func neverRemovesAFileUnderAReader() async throws {
+        let folder = try TemporaryFolder()
+        let store = try FileStore(folder: folder.url)
+        let release = try TestRelease()
+        try FileManager.default.copyItem(at: release.database, to: store.url("ocdb-a.db"))
+        var open: OpenRelease? = try OpenRelease("ocdb-a.db", in: store, source: .storage, layouts: [3])
+        open?.removeWhenClosed()
+        #expect(store.exists("ocdb-a.db"))
+        _ = open
+        open = nil
+        #expect(!store.exists("ocdb-a.db"))
     }
 
     // MARK: Changesets that are not taken
@@ -430,6 +462,11 @@ private let manifest = manifestURL.absoluteString
         try await eventually { !results.value.isEmpty }
         #expect(results.value.first?.message == "the update was stopped")
         first.server.hold(false)
+        // A check that was stopped does not count, so the next opening makes one.
+        first.server.forgetRequests()
+        let (again, _) = try await launch(first.folder, first.server, checks: true)
+        try await eventually { again.lastUpdate != nil }
+        #expect(again.dataVersion == dataVersion(2))
     }
 
     @Test func letsOnUpdateStartANewCheck() async throws {

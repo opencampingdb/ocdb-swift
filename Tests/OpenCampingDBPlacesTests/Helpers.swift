@@ -73,6 +73,9 @@ final class TemporaryFolder: Sendable {
     var files: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).sorted() }
     var databases: [String] { files.filter { $0.hasSuffix(".db") } }
 
+    /// What the package keeps in the folder, and anything else named.
+    func expected(_ others: String...) throws -> [String] { (["database.json", "last-check.json", try named()] + others).sorted() }
+
     /// The file `database.json` names.
     func named() throws -> String {
         try #require(try object(Data(contentsOf: url.appendingPathComponent("database.json")))["file"] as? String)
@@ -326,6 +329,8 @@ final class Server: ReleaseDownloader, @unchecked Sendable {
 
 /// A folder where chosen steps fail.
 final class FaultyStore: FileStore, @unchecked Sendable {
+    /// Kept for as long as anything uses the store: Apple's SQLite fails when its file goes.
+    var temporary: TemporaryFolder?
     var failsApply = false
     var failsPointer = false
     /// Seconds each unpacking takes longer.
@@ -363,6 +368,7 @@ func launch(
     rewrite: (@Sendable (URL) -> URL)? = nil, onUpdate: (@Sendable (UpdateResult) -> Void)? = nil, faults: (FaultyStore) -> Void = { _ in }
 ) async throws -> (places: Places, store: FaultyStore) {
     let store = try FaultyStore(folder: folder.url)
+    store.temporary = folder
     faults(store)
     let settings = Updater.Settings(bundled: bundled, manifestURL: manifestURL, rewriteURL: rewrite, downloader: server, onUpdate: onUpdate, layouts: layouts)
     return (try await Places.open(store: store, settings: settings, checksForUpdates: checks), store)

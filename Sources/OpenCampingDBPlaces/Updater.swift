@@ -62,6 +62,9 @@ actor Updater {
     private var runs = 0
     /// Whether the open release is not the one the pointer names, because the pointer could not be written.
     private var isUnstored = false
+    /// The release an unstored one took over from, while something still reads it.
+    private weak var replaced: OpenRelease?
+    private var replacedFile: String?
 
     init(store: FileStore, settings: Settings) {
         self.store = store
@@ -81,7 +84,9 @@ actor Updater {
                 let keepsPointer = opened.unopened != nil
                 if let copy = try await offload({ [store, settings] in try Self.openBundled(bundled, insteadOf: stored, namesIt: !keepsPointer, store, settings.layouts) }) {
                     opened.release = copy
+                    // When the pointer could not be written, the stored copy it still names waits for the next check that can.
                     isUnstored = !keepsPointer && Self.pointer(in: store)?.file != copy.file
+                    if isUnstored { replace(stored) }
                 }
             } catch {
                 bundleError = Self.describe(error)
@@ -226,7 +231,8 @@ actor Updater {
         // open stays named: a manifest that offers nothing newer than the open
         // copy says nothing about that file, which may be newer than both.
         if result.status == .updated { unopened = nil }
-        if let data = try? JSONEncoder().encode(Checked(checked_at: (Date().timeIntervalSince1970 * 1000).rounded())) {
+        // One that was stopped is not noted, or an app that lets go of its Places early would not check again for an hour.
+        if !Task.isCancelled, let data = try? JSONEncoder().encode(Checked(checked_at: (Date().timeIntervalSince1970 * 1000).rounded())) {
             // Without it the next opening checks again, which is harmless.
             try? store.write(data, to: Key.checked)
         }
@@ -308,7 +314,10 @@ actor Updater {
             previous?.removeWhenClosed()
         } catch {
             storageError = Self.describe(error)
+            // Only the last stored release may still be named.
+            if isUnstored { previous?.removeWhenClosed() } else { replace(previous) }
         }
+        if storageError == nil, isUnstored { letGoOfReplaced() }
         if storageError == nil, let unopened { store.remove(unopened.file) }
         isUnstored = storageError != nil
         remember(nil, as: Key.applyFailed)
@@ -321,7 +330,20 @@ actor Updater {
     private func storeAgain() {
         guard isUnstored, let open = current.value, (try? Self.writePointer(to: open, in: store)) != nil else { return }
         isUnstored = false
-        tidy()
+        letGoOfReplaced()
+    }
+
+    private func replace(_ stored: OpenRelease?) {
+        replaced = stored
+        replacedFile = stored?.file
+    }
+
+    /// Removes the last stored release once another has been named in its
+    /// place. Never under a reader: Apple's SQLite fails its next read when its file has gone.
+    private func letGoOfReplaced() {
+        if let replaced { replaced.removeWhenClosed() } else if let replacedFile { store.remove(replacedFile) }
+        replaced = nil
+        replacedFile = nil
     }
 
     /// Downloads a path of changesets and applies them to a copy of the open
@@ -454,7 +476,8 @@ actor Updater {
     }
 
     /// Removes the package's own files that a stopped run left behind, but
-    /// never the open database or the one the pointer names. Called only when no run has files of its own there.
+    /// never the open database or the one the pointer names. Called before a
+    /// run started by opening can have made files of its own.
     private func tidy() {
         let kept = [current.value?.file, Self.pointer(in: store)?.file].compactMap { $0 }
         for name in store.list() where Self.isOwn(name) && !kept.contains(where: { name == $0 || name.hasPrefix("\($0)-") }) { store.remove(name) }
