@@ -121,10 +121,11 @@ struct SearchIndex: Sendable {
         return false
     }
 
-    /// Adds the words of a text, each after a space: lower case, without
-    /// accents or apostrophes, and "Mt" as "mount", which signs and maps write both ways.
+    /// What people type and sign writers paint for an apostrophe.
     private static let apostrophes: Set<UnicodeScalar> = ["'", "`", "\u{b4}", "\u{2018}", "\u{2019}", "\u{2bb}", "\u{2bc}", "\u{2032}"]
 
+    /// Adds the words of a text, each after a space: lower case, without
+    /// accents or apostrophes, and "Mt" as "mount", which signs and maps write both ways.
     static func fold(_ text: String, into words: inout [UInt8]) {
         var start: Int?
         func end(_ words: inout [UInt8]) {

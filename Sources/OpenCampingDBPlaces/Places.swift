@@ -172,7 +172,7 @@ public final class Places: Sendable {
     ///
     /// - Parameters:
     ///   - route: The points of the line, in order, such as a routing service's geometry. Use its detailed line:
-    ///     between two points the route is taken to run straight.
+    ///     between two points the route is taken to run straight. One of tens of thousands of points takes a second or more.
     ///   - withinKm: How far from the route to look, in kilometres.
     ///   - fromKm: Look only at the route from this far along it, such as how far the traveller has come.
     ///   - kinds: Only these kinds. Nil means every kind.

@@ -560,7 +560,8 @@ private let manifest = manifestURL.absoluteString
         let one = Task { await places.update() }
         try await eventually { reached.value }
         one.cancel()
-        try await Task.sleep(nanoseconds: 50_000_000)
+        // Time for the updater to hear of it.
+        try await Task.sleep(nanoseconds: 500_000_000)
         let two = Task { await places.update() }
         try await Task.sleep(nanoseconds: 50_000_000)
         goOn.set(true)

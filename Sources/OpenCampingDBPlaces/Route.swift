@@ -94,7 +94,8 @@ struct Route {
             }
             // More points on the same great circle.
             let count = Int((angle * Geometry.earthRadiusKm / Self.stepKm).rounded(.up))
-            if count > 1 { for i in 1..<count { ends.append(start.toward(next, angle * Double(i) / Double(count))) } }
+            // Between opposite points of the Earth there is no one great circle to cut.
+            if count > 1, start.cross(next - start).length > 1e-9 { for i in 1..<count { ends.append(start.toward(next, angle * Double(i) / Double(count))) } }
             ends.append(next)
         }
         // The end itself is on the route, whatever the rounding.
