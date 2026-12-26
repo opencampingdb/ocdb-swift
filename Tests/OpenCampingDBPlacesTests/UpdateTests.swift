@@ -417,6 +417,24 @@ private let manifest = manifestURL.absoluteString
         #expect(try await launch(first.folder, first.server, bundled: bundled).places.dataVersion == dataVersion(3))
     }
 
+    @Test func neverTakesItsOwnNewPointerForAStoredReleaseItPassedOver() async throws {
+        let first = try await Opened()
+        let one = try TestRelease()
+        let store = try FaultyStore(folder: first.folder.url)
+        store.failsPointerRead = true
+        let updater = try Updater(store: store, settings: Updater.Settings(bundled: one.bundled(), manifestURL: manifestURL, rewriteURL: nil, downloader: first.server, onUpdate: nil))
+        try await updater.open(checksForUpdates: false)
+        try first.server.publish(TestRelease(Edits(n: 2)))
+        #expect(await updater.update().stored == true)
+        store.failsPointerRead = false
+        // What a query under way holds: its file goes only after it.
+        let reader = try #require(updater.current.value)
+        try first.server.publish(TestRelease(Edits(n: 3)))
+        #expect(await updater.update().stored == true)
+        #expect(store.exists(reader.file))
+        withExtendedLifetime(reader) {}
+    }
+
     // MARK: When it checks
 
     @Test func checksOnOpeningAtMostOnceAnHour() async throws {

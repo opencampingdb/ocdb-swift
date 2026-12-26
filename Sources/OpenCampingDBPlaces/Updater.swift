@@ -333,6 +333,7 @@ actor Updater {
         var storageError: String?
         do {
             try Self.writePointer(to: release, in: store)
+            hasUnreadPointer = false
             // Kept when the pointer still names it, for the next launch.
             previous?.removeWhenClosed()
         } catch {
@@ -353,6 +354,7 @@ actor Updater {
     private func storeAgain() {
         guard isUnstored, let open = current.value, (try? Self.writePointer(to: open, in: store)) != nil else { return }
         isUnstored = false
+        hasUnreadPointer = false
         letGoOfReplaced()
         if let unopened { store.remove(unopened.file) }
         unopened = nil
