@@ -13,7 +13,8 @@ import Foundation
 /// `update()` swaps in a newer release in place, so one `Places` serves the
 /// life of an app. It may be used from any thread. The calls that read places
 /// are synchronous. `get`, `resolveID` and a `near` of a few tens of kilometres
-/// are quick enough for the main thread. Call a much wider `near`, or `all`, on another.
+/// are quick enough for the main thread. Call a much wider `near`, `along`,
+/// `search` or `all` on another.
 public final class Places: Sendable {
     /// The newest `format_version` this package reads. Releases of this format or lower are read, whatever their `format_minor`.
     public static let supportedFormatVersion = 13
@@ -150,24 +151,10 @@ public final class Places: Sendable {
         if limit == 0 || kinds?.isEmpty == true || groups?.isEmpty == true { return [] }
 
         let release = current
-        var sql = "SELECT id, lat, lon FROM places WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?"
-        var wanted: [SQLValue] = []
-        for (column, values) in [("kind", kinds?.map(\.rawValue)), ("\"group\"", groups?.map(\.rawValue))] {
-            guard let values else { continue }
-            sql += " AND \(column) IN (\(values.map { _ in "?" }.joined(separator: ", ")))"
-            wanted += values.map(SQLValue.text)
-        }
-        // By id, as a place on longitude 180 can be in both boxes.
         var found: [String: Double] = [:]
-        for box in Geometry.boxes(latitude: latitude, longitude: longitude, radiusKm: radiusKm) {
-            let bounds = [box.south, box.north, box.west, box.east].map(SQLValue.real)
-            _ = try read { () throws -> [Void] in
-                try release.connection.rows(sql, bounds + wanted) { row in
-                    guard let id = row.text(0), let lat = row.number(1), let lon = row.number(2) else { return }
-                    let distance = Geometry.distanceKm(latitude, longitude, lat, lon)
-                    if distance <= radiusKm { found[id] = distance }
-                }
-            }
+        try locate(in: release, latitude: latitude, longitude: longitude, radiusKm: radiusKm, kinds: kinds, groups: groups) { id, location in
+            let distance = Geometry.distanceKm(latitude, longitude, location.lat, location.lon)
+            if distance <= radiusKm { found[id] = distance }
         }
         // Sorted on distances and ids alone, so only the records of the places returned are read.
         var near: [NearbyPlace] = []
@@ -177,6 +164,85 @@ public final class Places: Sendable {
             near.append(NearbyPlace(place: place, distanceKm: distance))
         }
         return near
+    }
+
+    /// Places within a distance of a route, in the order a traveller passes them.
+    ///
+    /// The distance is a straight line to the nearest point of the route, not the way there by road.
+    ///
+    /// - Parameters:
+    ///   - route: The points of the line, in order, such as a routing service's geometry. Use its detailed line:
+    ///     between two points the route is taken to run straight. One of tens of thousands of points takes a second or more.
+    ///   - withinKm: How far from the route to look, in kilometres.
+    ///   - fromKm: Look only at the route from this far along it, such as how far the traveller has come.
+    ///   - kinds: Only these kinds. Nil means every kind.
+    ///   - groups: Only these groups, such as `.overnight` for places to stay. Nil means every group.
+    ///   - limit: The most places to return, the first along the route.
+    /// - Returns: The places found, each once, where the route comes nearest to it. One whose record cannot be read, which no release should hold, is left out.
+    /// - Throws: `PlacesError.invalidArgument` when the route has no points or a number is out of range.
+    public func along(_ route: [Location], withinKm: Double = 5, fromKm: Double = 0, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 100) throws -> [RoutePlace] {
+        guard !route.isEmpty else { throw PlacesError.invalidArgument("along: route must have at least one point") }
+        guard route.allSatisfy({ (-90...90).contains($0.lat) && (-180...180).contains($0.lon) }) else {
+            throw PlacesError.invalidArgument("along: each point's lat must be between -90 and 90 and lon between -180 and 180")
+        }
+        guard withinKm >= 0, withinKm.isFinite else { throw PlacesError.invalidArgument("along: withinKm must be a number 0 or more") }
+        guard fromKm >= 0, fromKm.isFinite else { throw PlacesError.invalidArgument("along: fromKm must be a number 0 or more") }
+        guard limit >= 0 else { throw PlacesError.invalidArgument("along: limit must be 0 or more") }
+        if limit == 0 || kinds?.isEmpty == true || groups?.isEmpty == true { return [] }
+
+        let release = current
+        let line = Route(route, withinKm: withinKm, fromKm: fromKm)
+        var found: [String: Route.Nearest] = [:]
+        for part in line.parts {
+            try locate(in: release, latitude: part.centre.lat, longitude: part.centre.lon, radiusKm: part.radiusKm, kinds: kinds, groups: groups) { id, location in
+                let nearest = line.nearest(to: location, in: part)
+                if nearest.distanceKm <= withinKm, found[id].map({ Route.isNearer(nearest, than: $0) }) ?? true { found[id] = nearest }
+            }
+        }
+        var places: [RoutePlace] = []
+        for (id, nearest) in found.sorted(by: { ($0.value.alongKm, $0.value.distanceKm, $0.key) < ($1.value.alongKm, $1.value.distanceKm, $1.key) }) {
+            if places.count == limit { break }
+            guard let place = try readable(id, in: release) else { continue }
+            places.append(RoutePlace(place: place, distanceKm: nearest.distanceKm, alongKm: nearest.alongKm))
+        }
+        return places
+    }
+
+    /// Places by name, best match first.
+    ///
+    /// Every word of `text` must start a word of the place's name, Label, kind,
+    /// suburb, nearest town or state, in any order: "lake epp", "dump point
+    /// broome". Capitals, accents and punctuation do not matter, and "Mt"
+    /// finds "Mount". A match on the name comes before the others, and one
+    /// that starts with the text before that.
+    ///
+    /// The first search of each release reads the words of every place, which
+    /// takes a second or so on a phone and some 20 MB of memory. So call
+    /// it on another thread than the main one. Later searches take a few milliseconds.
+    ///
+    /// - Parameters:
+    ///   - text: What the person typed. With no letters or digits in it, nothing is found.
+    ///   - near: Of matches as good as each other, the nearest to this point comes first. Nil sorts them by name.
+    ///   - kinds: Only these kinds. Nil means every kind.
+    ///   - groups: Only these groups. Nil means every group.
+    ///   - limit: The most places to return.
+    /// - Throws: `PlacesError.invalidArgument` when a number is out of range.
+    public func search(_ text: String, near: Location? = nil, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 20) throws -> [FoundPlace] {
+        if let near { guard (-90...90).contains(near.lat), (-180...180).contains(near.lon) else {
+            throw PlacesError.invalidArgument("search: lat must be between -90 and 90 and lon between -180 and 180")
+        } }
+        guard limit >= 0 else { throw PlacesError.invalidArgument("search: limit must be 0 or more") }
+        if limit == 0 || kinds?.isEmpty == true || groups?.isEmpty == true { return [] }
+
+        let release = current
+        var places: [FoundPlace] = []
+        for found in try read({ try release.searchIndex() }).search(text, near: near, kinds: kinds, groups: groups) {
+            if places.count == limit { break }
+            let record = try read { try release.connection.rows("SELECT record FROM places WHERE rowid = ?", [.integer(found.row)]) { $0.data(0) } }.first ?? nil
+            guard let place = record.flatMap({ try? Place(record: $0) }) else { continue }
+            places.append(FoundPlace(place: place, distanceKm: found.distanceKm))
+        }
+        return places
     }
 
     /// How many places the release holds.
@@ -203,6 +269,30 @@ public final class Places: Sendable {
             guard let next = rows.last?.0 else { return places.sorted { $0.id < $1.id } }
             last = next
             places += rows.compactMap { $0.1.flatMap { try? Place(record: $0) } }
+        }
+    }
+
+    /// Calls `use` with each place in the boxes around a circle: every one in the circle, and some that are not. A place
+    /// on longitude 180 can come twice.
+    private func locate(
+        in release: OpenRelease, latitude: Double, longitude: Double, radiusKm: Double, kinds: Set<Kind>?, groups: Set<PlaceGroup>?, _ use: (String, Location) -> Void
+    ) throws {
+        var sql = "SELECT id, lat, lon FROM places WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?"
+        var wanted: [SQLValue] = []
+        for (column, values) in [("kind", kinds?.map(\.rawValue)), ("\"group\"", groups?.map(\.rawValue))] {
+            guard let values else { continue }
+            // With `+`, SQLite looks by position. It would otherwise read every place of the kind, which is quicker only for a wide circle.
+            sql += " AND \(radiusKm < 300 ? "+" : "")\(column) IN (\(values.map { _ in "?" }.joined(separator: ", ")))"
+            wanted += values.map(SQLValue.text)
+        }
+        for box in Geometry.boxes(latitude: latitude, longitude: longitude, radiusKm: radiusKm) {
+            let bounds = [box.south, box.north, box.west, box.east].map(SQLValue.real)
+            _ = try read { () throws -> [Void] in
+                try release.connection.rows(sql, bounds + wanted) { row in
+                    guard let id = row.text(0), let lat = row.number(1), let lon = row.number(2) else { return }
+                    use(id, Location(lat: lat, lon: lon))
+                }
+            }
         }
     }
 
