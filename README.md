@@ -208,7 +208,7 @@ options.onAttestationRejected = { refusal in
 }
 ```
 
-`onAttestationRejected` is called for one refusal at a time. Forget only the key that was refused, and ask again from it only once a new key is registered, as an intake that refuses again calls it again.
+`onAttestationRejected` is called for one refusal at a time. It can be called once more for a request that was already on its way with the old key. Ask again from it only once a new key is registered, as an intake that refuses again calls it again.
 
 ### Check a form before it is sent
 
