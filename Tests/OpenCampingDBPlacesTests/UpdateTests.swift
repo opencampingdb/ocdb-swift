@@ -280,8 +280,19 @@ private let manifest = manifestURL.absoluteString
         let (places, _) = try await launch(first.folder, first.server, faults: { $0.failsPointer = true })
         #expect(await places.update() == UpdateResult(.updated, dataVersion: dataVersion(2), stored: false, message: "disk full"))
         #expect(try places.count() == 9)
-        first.server.setOffline(true)
         #expect(try await launch(first.folder, first.server).places.dataVersion == dataVersion(1))
+    }
+
+    @Test func storesAReleaseOnTheNextCheckOnceItCan() async throws {
+        let first = try await Opened()
+        try first.server.publish(TestRelease(Edits(n: 2, places: release2Places())))
+        let (places, store) = try await launch(first.folder, first.server, faults: { $0.failsPointer = true })
+        #expect(await places.update().stored == false)
+        store.failsPointer = false
+        #expect(await places.update().status == .upToDate)
+        #expect(first.folder.databases == [try first.folder.named()])
+        #expect(try places.count() == 9)
+        #expect(try await launch(first.folder, first.server).places.dataVersion == dataVersion(2))
     }
 
     // MARK: Changesets that are not taken
@@ -393,6 +404,32 @@ private let manifest = manifestURL.absoluteString
         #expect(places.dataVersion == dataVersion(2))
         first.server.hold(false)
         #expect(await places.update().dataVersion == dataVersion(3))
+    }
+
+    @Test func startsANewRunForACallMadeWhileAStoppedOneEnds() async throws {
+        let first = try await Opened(faults: { $0.unpackDelay = 0.4 })
+        try first.server.publish(TestRelease(Edits(n: 2, places: release2Places())))
+        let places = first.places
+        let one = Task { await places.update() }
+        try await eventually { first.server.requests.count == 2 }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        one.cancel()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(await places.update() == updated2)
+        #expect(await one.value.message == "the update was stopped")
+        #expect(first.folder.databases.count == 1)
+    }
+
+    @Test func stopsACheckWhenThePlacesIsLetGo() async throws {
+        let first = try await Opened()
+        try FileManager.default.removeItem(at: first.folder.url.appendingPathComponent("last-check.json"))
+        try first.server.publish(TestRelease(Edits(n: 2)))
+        first.server.hold(true)
+        let results = Locked<[UpdateResult]>([])
+        do { _ = try await launch(first.folder, first.server, checks: true, onUpdate: { result in results.withLock { $0.append(result) } }) }
+        try await eventually { !results.value.isEmpty }
+        #expect(results.value.first?.message == "the update was stopped")
+        first.server.hold(false)
     }
 
     @Test func letsOnUpdateStartANewCheck() async throws {

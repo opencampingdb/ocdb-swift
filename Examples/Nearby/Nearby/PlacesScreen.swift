@@ -66,7 +66,13 @@ struct AttributionLine: View {
     @EnvironmentObject private var model: Model
 
     var body: some View {
-        Link(model.attribution, destination: Attribution.links[0])
+        VStack(spacing: 2) {
+            Text(model.attribution)
+            HStack {
+                Link("OpenStreetMap", destination: Attribution.links[0])
+                Link("Open Camping DB", destination: Attribution.links[1])
+            }
+        }
             .font(.caption2)
             .padding(6)
             .frame(maxWidth: .infinity)

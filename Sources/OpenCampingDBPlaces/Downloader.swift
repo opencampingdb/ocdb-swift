@@ -25,13 +25,13 @@ public struct URLSessionDownloader: ReleaseDownloader {
     public init(session: URLSession = .shared) { self.session = session }
 
     public func data(from url: URL) async throws -> Data {
-        let (data, response) = try await session.data(for: request(url))
+        let (data, response) = try await session.data(for: request(url), delegate: StaysOnHTTPS())
         try check(response, url)
         return data
     }
 
     public func download(from url: URL, to file: URL) async throws {
-        let (temporary, response) = try await session.download(for: request(url))
+        let (temporary, response) = try await session.download(for: request(url), delegate: StaysOnHTTPS())
         defer { try? FileManager.default.removeItem(at: temporary) }
         try check(response, url)
         try? FileManager.default.removeItem(at: file)
@@ -46,7 +46,13 @@ public struct URLSessionDownloader: ReleaseDownloader {
     private func check(_ response: URLResponse, _ url: URL) throws {
         guard let response = response as? HTTPURLResponse else { throw DownloadError(message: "\(url): no HTTP answer") }
         guard (200...299).contains(response.statusCode) else { throw DownloadError(message: "\(url): HTTP \(response.statusCode)") }
-        guard response.url?.scheme?.lowercased() == "https" else { throw DownloadError(message: "\(url): redirected to an address that is not https") }
+    }
+}
+
+/// Follows redirects from https to https alone. Refused, a redirect is itself the answer, which is not 2xx.
+final class StaysOnHTTPS: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(request.url?.isHTTPS == true ? request : nil)
     }
 }
 

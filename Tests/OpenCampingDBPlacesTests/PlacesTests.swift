@@ -37,6 +37,15 @@ import Testing
         #expect(try places.near(latitude: -35, longitude: 149, radiusKm: 1e9).count == 8)
     }
 
+    @Test func leavesOutAPlaceWhoseRecordCannotBeRead() async throws {
+        var records = try fixturePlaces()
+        records[0]["facts"] = nil
+        let places = try await Opened(Edits(places: records)).places
+        #expect(try places.near(latitude: -35, longitude: 149, radiusKm: 5, limit: 1).map(\.place.id) == [ID.labelled])
+        #expect(try places.all().count == 7)
+        #expect(throws: PlacesError.self) { try places.get(ID.namedCamp) }
+    }
+
     @Test func refusesAPointThatIsNotOnTheEarth() async throws {
         let places = try await Opened().places
         #expect(throws: PlacesError.self) { try places.near(latitude: 91, longitude: 0) }

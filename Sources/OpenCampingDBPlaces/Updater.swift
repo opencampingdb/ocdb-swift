@@ -58,8 +58,10 @@ actor Updater {
     private var unopened: (file: String, release: ReleaseID?)?
     /// Failures remembered in memory, for when they cannot be written.
     private var remembered: [String: String?] = [:]
-    private var running: (id: Int, task: Task<UpdateResult, Never>, waiting: Int)?
+    private var running: (id: Int, task: Task<UpdateResult, Never>, waiting: Int, stopped: Bool)?
     private var runs = 0
+    /// Whether the open release is not the one the pointer names, because the pointer could not be written.
+    private var isUnstored = false
 
     init(store: FileStore, settings: Settings) {
         self.store = store
@@ -79,6 +81,7 @@ actor Updater {
                 let keepsPointer = opened.unopened != nil
                 if let copy = try await offload({ [store, settings] in try Self.openBundled(bundled, insteadOf: stored, namesIt: !keepsPointer, store, settings.layouts) }) {
                     opened.release = copy
+                    isUnstored = !keepsPointer && Self.pointer(in: store)?.file != copy.file
                 }
             } catch {
                 bundleError = Self.describe(error)
@@ -157,6 +160,8 @@ actor Updater {
 
     /// Checks for a newer release. Calls made while one runs share it, and it stops when all of them are cancelled.
     func update() async -> UpdateResult {
+        // One that was stopped may take a moment to end, and its answer is not for this call.
+        while let now = running, now.stopped { _ = await now.task.value }
         let (id, task) = share()
         return await withTaskCancellationHandler {
             await task.value
@@ -179,14 +184,20 @@ actor Updater {
             await self.finish(result)
             return result
         }
-        running = (id, task, 1)
+        running = (id, task, 1, false)
         return (id, task)
     }
 
     private func leave(_ id: Int) {
         guard let now = running, now.id == id else { return }
         running?.waiting -= 1
-        if now.waiting <= 1 { now.task.cancel() }
+        if now.waiting <= 1 { stop() }
+    }
+
+    /// Stops the run under way, if there is one.
+    func stop() {
+        running?.stopped = true
+        running?.task.cancel()
     }
 
     /// Ends a run. `running` is cleared first, so a handler that calls `update()` starts a new check.
@@ -245,7 +256,10 @@ actor Updater {
 
         let open = current.value
         if let open {
-            if manifest.release.dataVersion == open.info.dataVersion, layout == open.info.layoutVersion { return answer(.upToDate) }
+            if manifest.release.dataVersion == open.info.dataVersion, layout == open.info.layoutVersion {
+                storeAgain()
+                return answer(.upToDate)
+            }
             // An older release marked latest is never taken: it would bring back what later releases changed or took out.
             if manifest.release.isOlder(than: open.info.id) { return answer(.olderRelease) }
             // Nor one no newer than a stored file that did not open: taking it
@@ -268,7 +282,11 @@ actor Updater {
         do {
             let release: OpenRelease
             if let next { release = next } else { release = try await downloadWhole(manifest, database, home, attempt) }
-            return await take(release, applyError)
+            if Task.isCancelled {
+                release.removeWhenClosed()
+                throw Stop(reason: .network, message: "the update was stopped")
+            }
+            return take(release, applyError)
         } catch where applyError != nil {
             let extra = " (after the changesets did not apply: \(applyError!))"
             switch error {
@@ -280,7 +298,7 @@ actor Updater {
     }
 
     /// Makes a release that has been checked the open one, and the one the next launch opens.
-    private func take(_ release: OpenRelease, _ applyError: String?) async -> UpdateResult {
+    private func take(_ release: OpenRelease, _ applyError: String?) -> UpdateResult {
         let previous = current.value
         current.set(release)
         var storageError: String?
@@ -291,11 +309,19 @@ actor Updater {
         } catch {
             storageError = Self.describe(error)
         }
-        if let unopened, storageError == nil { store.remove(unopened.file) }
+        if storageError == nil, let unopened { store.remove(unopened.file) }
+        isUnstored = storageError != nil
         remember(nil, as: Key.applyFailed)
         remember(nil, as: Key.databaseFailed)
         let messages = [applyError.map { "the changesets did not apply (\($0)), so the whole database was downloaded" }, storageError].compactMap { $0 }
         return answer(.updated, stored: storageError == nil, message: messages.isEmpty ? nil : messages.joined(separator: "; "))
+    }
+
+    /// Names the open release for the next launch when that failed before, on a full disk say.
+    private func storeAgain() {
+        guard isUnstored, let open = current.value, (try? Self.writePointer(to: open, in: store)) != nil else { return }
+        isUnstored = false
+        tidy()
     }
 
     /// Downloads a path of changesets and applies them to a copy of the open
@@ -378,7 +404,7 @@ actor Updater {
         guard found.sha256 == entry.sha256 else {
             throw Stop(reason: .checksum, message: "\(entry.file) has SHA-256 \(found.sha256), the manifest says \(entry.sha256)")
         }
-        try await step(.gunzip) { [store] in try await offload { try store.gunzip(packed, to: name) } }
+        try await step(.gunzip) { [store] in try await offload { try store.gunzip(packed, to: name, limit: entry.unpackedBytes) } }
     }
 
     /// Runs a step, answering a failure as `reason`, and stops after it when the run was cancelled.
@@ -428,8 +454,7 @@ actor Updater {
     }
 
     /// Removes the package's own files that a stopped run left behind, but
-    /// never the open database or the one the pointer names. Called before a
-    /// run started by opening can have made files of its own.
+    /// never the open database or the one the pointer names. Called only when no run has files of its own there.
     private func tidy() {
         let kept = [current.value?.file, Self.pointer(in: store)?.file].compactMap { $0 }
         for name in store.list() where Self.isOwn(name) && !kept.contains(where: { name == $0 || name.hasPrefix("\($0)-") }) { store.remove(name) }

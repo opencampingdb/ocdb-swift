@@ -12,7 +12,8 @@ import Foundation
 ///
 /// `update()` swaps in a newer release in place, so one `Places` serves the
 /// life of an app. It may be used from any thread. The calls that read places
-/// are synchronous: `near` and `resolveID` and `get` take milliseconds.
+/// are synchronous. `get`, `resolveID` and a `near` of a few tens of kilometres
+/// are quick enough for the main thread. Call a much wider `near`, or `all`, on another.
 public final class Places: Sendable {
     /// The newest `format_version` this package reads. Releases of this format or lower are read, whatever their `format_minor`.
     public static let supportedFormatVersion = 13
@@ -27,6 +28,9 @@ public final class Places: Sendable {
 
     private init(updater: Updater) { self.updater = updater }
 
+    /// Stops a check nobody will hear the answer of.
+    deinit { Task { [updater] in await updater.stop() } }
+
     /// Opens the newest release the device has, or downloads the latest one.
     ///
     /// With a copy in the folder or bundled with the app, it opens the newer
@@ -37,20 +41,21 @@ public final class Places: Sendable {
     /// Keep one `Places` per folder at a time: opening tidies away files another one is still writing.
     ///
     /// - Parameters:
-    ///   - folder: Where the release is kept. Defaults to a folder of its own
-    ///     in Application Support, which the system never clears. It is left out of backups.
+    ///   - folder: Where the release is kept, a folder used for nothing else:
+    ///     the package removes files it takes for its own leftovers there, and
+    ///     leaves the whole folder out of backups. Defaults to one of its own in Application Support, which the system never clears.
     ///   - bundled: A release shipped inside the app, so the first launch works with no network.
     ///   - checksForUpdates: Whether to check for a newer release when there is
     ///     already a copy, at most once an hour (`checkInterval`). With false,
     ///     nothing is fetched unless there is no copy at all, and you call `update()` when you choose.
     ///   - manifestURL: The manifest to follow. Must be https.
-    ///   - rewriteURL: Changes a data file's url before it is fetched, for
-    ///     example to go through your own server. The result must be https. The
-    ///     manifest's own url for the file is checked first, and what is downloaded is always checked against the manifest.
     ///   - downloader: Makes the requests. Defaults to `URLSession.shared`.
     ///   - onUpdate: Called with the result each time a check finishes, the
     ///     one opening starts included, but not the download that opening waits
     ///     for. It is called on no particular thread.
+    ///   - rewriteURL: Changes a data file's url before it is fetched, for
+    ///     example to go through your own server. The result must be https. The
+    ///     manifest's own url for the file is checked first, and what is downloaded is always checked against the manifest.
     /// - Throws: `OpenError` when there is no copy to open and none could be
     ///   downloaded, and `PlacesError.invalidArgument` for a `manifestURL` that is not https.
     public static func open(
@@ -58,9 +63,10 @@ public final class Places: Sendable {
         bundled: BundledRelease? = nil,
         checksForUpdates: Bool = true,
         manifestURL: URL = defaultManifestURL,
-        rewriteURL: (@Sendable (URL) -> URL)? = nil,
         downloader: any ReleaseDownloader = URLSessionDownloader(),
-        onUpdate: (@Sendable (UpdateResult) -> Void)? = nil
+        // Before rewriteURL, as Swift gives an unlabelled trailing closure to the first parameter that takes one.
+        onUpdate: (@Sendable (UpdateResult) -> Void)? = nil,
+        rewriteURL: (@Sendable (URL) -> URL)? = nil
     ) async throws -> Places {
         let store: FileStore
         do {
@@ -133,6 +139,7 @@ public final class Places: Sendable {
     ///   - kinds: Only these kinds. Nil means every kind.
     ///   - groups: Only these groups, such as `.overnight` for places to stay. Nil means every group.
     ///   - limit: The most places to return.
+    /// - Returns: The places found. One whose record cannot be read, which no release should hold, is left out. `get` throws for it.
     /// - Throws: `PlacesError.invalidArgument` when a number is out of range.
     public func near(latitude: Double, longitude: Double, radiusKm: Double = 25, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 50) throws -> [NearbyPlace] {
         guard (-90...90).contains(latitude), (-180...180).contains(longitude) else {
@@ -163,9 +170,13 @@ public final class Places: Sendable {
             }
         }
         // Sorted on distances and ids alone, so only the records of the places returned are read.
-        return try found.sorted { ($0.value, $0.key) < ($1.value, $1.key) }.prefix(limit).compactMap { id, distance in
-            try record(id, in: release).map { NearbyPlace(place: $0, distanceKm: distance) }
+        var near: [NearbyPlace] = []
+        for (id, distance) in found.sorted(by: { ($0.value, $0.key) < ($1.value, $1.key) }) {
+            if near.count == limit { break }
+            guard let data = try data(id, in: release), let place = try? Place(record: data) else { continue }
+            near.append(NearbyPlace(place: place, distanceKm: distance))
         }
+        return near
     }
 
     /// How many places the release holds.
@@ -177,10 +188,21 @@ public final class Places: Sendable {
     /// Every place, by id.
     ///
     /// This reads every record, around 100,000 of them, which takes seconds
-    /// and a lot of memory on a phone. Use `near` and `get` where you can, and never call it on the main thread.
+    /// and a lot of memory on a phone. Use `near` and `get` where you can, and
+    /// never call it on the main thread. A place whose record cannot be read is left out, as from `near`.
     public func all() throws -> [Place] {
         let release = current
-        return try read { try release.connection.rows("SELECT record FROM places ORDER BY id", [], Self.place) }
+        var places: [Place] = []
+        var last = ""
+        while true {
+            // A few at a time, and read into places afterwards, so other threads' calls get their turn on the connection.
+            let rows = try read {
+                try release.connection.rows("SELECT id, record FROM places WHERE id > ? ORDER BY id LIMIT 500", [.text(last)]) { ($0.text(0), $0.data(1)) }
+            }
+            guard let next = rows.last?.0 else { return places }
+            last = next
+            places += rows.compactMap { $0.1.flatMap { try? Place(record: $0) } }
+        }
     }
 
     private func resolve(_ id: String, in release: OpenRelease) throws -> String? {
@@ -191,12 +213,11 @@ public final class Places: Sendable {
     }
 
     private func record(_ id: String, in release: OpenRelease) throws -> Place? {
-        try read { try release.connection.rows("SELECT record FROM places WHERE id = ?", [.text(id)], Self.place) }.first
+        try data(id, in: release).map(Place.init(record:))
     }
 
-    private static func place(_ row: SQLiteRow) throws -> Place {
-        guard let record = row.data(0) else { throw PlacesError.unreadable("a place has no record") }
-        return try Place(record: record)
+    private func data(_ id: String, in release: OpenRelease) throws -> Data? {
+        try read { try release.connection.rows("SELECT record FROM places WHERE id = ?", [.text(id)]) { $0.data(0) } }.first ?? nil
     }
 
     /// Runs a query, answering SQLite's errors as this package's own.

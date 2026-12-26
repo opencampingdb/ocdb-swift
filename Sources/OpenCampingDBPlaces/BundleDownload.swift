@@ -2,7 +2,7 @@ import Foundation
 
 extension BundledRelease {
     /// Downloads the latest release for an app to ship: `manifest.json` and
-    /// `ocdb.sqlite.gz`, checked as an update is, into a folder that is made
+    /// `ocdb.sqlite.gz`, checked and opened once as an update is, into a folder that is made
     /// if need be. Answers the release's `data_version`. Used by `ocdb-bundle`.
     package static func download(to folder: URL, manifestURL: URL = Places.defaultManifestURL, downloader: any ReleaseDownloader = URLSessionDownloader()) async throws -> String {
         guard Downloads(containing: manifestURL.absoluteString) != nil else { throw PlacesError.invalidArgument("the manifest url must be https") }
@@ -18,6 +18,17 @@ extension BundledRelease {
         try await downloader.download(from: url, to: temporary)
         let found = try FileStore.check(temporary)
         guard found.bytes == database.bytes, found.sha256 == database.sha256 else { throw PlacesError.unreadable("\(database.file) does not match the manifest") }
+        // Opened as an app would open it, so one it would refuse is never shipped.
+        let trial = FileManager.default.temporaryDirectory.appendingPathComponent("ocdb-bundle-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: trial) }
+        let store = try FileStore(folder: trial)
+        do {
+            try FileStore.gunzip(temporary, to: store.url("ocdb-trial.db"), limit: database.unpackedBytes)
+            let release = try OpenRelease("ocdb-trial.db", in: store, source: .download, layouts: Places.supportedLayoutVersions)
+            guard release.info.dataVersion == manifest.release.dataVersion else { throw ReleaseError(problem: .parse, message: "it holds \(release.info.dataVersion)") }
+        } catch let error as ReleaseError {
+            throw PlacesError.unreadable("the database of \(manifest.release.dataVersion) cannot be used: \(error.message)")
+        }
         // The manifest goes first and comes back last, so a run that stops half way never leaves two that do not match.
         let target = folder.appendingPathComponent("ocdb.sqlite.gz")
         let targetManifest = folder.appendingPathComponent("manifest.json")

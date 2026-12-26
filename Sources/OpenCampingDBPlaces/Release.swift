@@ -169,7 +169,9 @@ extension ReleaseID {
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let parts = DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
         // A calendar rolls over parts out of range (month 13, 25 o'clock), so read them back to refuse those.
-        guard let date = calendar.date(from: parts), calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date) == parts else { return nil }
+        guard let date = calendar.date(from: parts) else { return nil }
+        let back = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        guard back.year == year, back.month == month, back.day == day, back.hour == hour, back.minute == minute, back.second == second else { return nil }
         return date
     }
 

@@ -13,6 +13,8 @@ class FileStore: @unchecked Sendable {
     let folder: URL
     /// Bytes read or written at a time, so a database is never held whole in memory.
     private static let chunk = 1 << 20
+    /// The most a file may unpack to when the manifest does not say: over ten times a release's database.
+    private static let largest = 2 << 30
 
     /// Makes the folder if it is not there. It is left out of device backups, as its files can be downloaded again.
     init(folder: URL) throws {
@@ -82,12 +84,13 @@ class FileStore: @unchecked Sendable {
         return try input.read(upToCount: 2) == Data([0x1f, 0x8b])
     }
 
-    func gunzip(_ from: String, to name: String) throws { try gunzip(url(from), to: name) }
+    func gunzip(_ from: String, to name: String, limit: Int? = nil) throws { try Self.gunzip(url(from), to: url(name), limit: limit) }
 
     func gunzip(_ from: URL, to name: String) throws { try Self.gunzip(from, to: url(name)) }
 
-    /// Unpacks a gzip file, a piece at a time.
-    static func gunzip(_ from: URL, to target: URL) throws {
+    /// Unpacks a gzip file, a piece at a time. Stops once it is larger than
+    /// `limit`, the size the manifest gives, so a file cannot fill the disk.
+    static func gunzip(_ from: URL, to target: URL, limit: Int? = nil) throws {
         struct Damaged: Error, CustomStringConvertible { let description: String }
         let input = try FileHandle(forReadingFrom: from)
         defer { try? input.close() }
@@ -101,6 +104,7 @@ class FileStore: @unchecked Sendable {
         defer { inflateEnd(&stream) }
         var buffer = [UInt8](repeating: 0, count: chunk)
         var ended = false
+        var left = limit ?? largest
         while var data = try next(of: input) {
             let packed = data.count
             try data.withUnsafeMutableBytes { source in
@@ -120,6 +124,8 @@ class FileStore: @unchecked Sendable {
                     guard code == Z_OK || code == Z_STREAM_END || code == Z_BUF_ERROR else { throw Damaged(description: "the file is not gzip or is damaged") }
                     ended = code == Z_STREAM_END
                     let written = buffer.count - Int(stream.avail_out)
+                    left -= written
+                    guard left >= 0 else { throw Damaged(description: "the file unpacks to more than it should") }
                     if written > 0 { try output.write(contentsOf: buffer[..<written]) }
                 } while stream.avail_in > 0 || (stream.avail_out == 0 && !ended)
             }

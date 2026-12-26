@@ -51,6 +51,8 @@ let places = try await Places.open(bundled: bundled) { result in
 }
 ```
 
+An app that ships a release passes the data on, so its licences screen must carry the data's licence: see [Licences](https://github.com/opencampingdb/data/blob/main/docs/connecting/licence.md).
+
 The first launch unpacks it to the app's own folder, which takes a second or so. Later launches open that copy at once.
 
 ## Updates
@@ -69,7 +71,7 @@ Call `await places.update()` to check at any time. Once a day is plenty. It neve
 | `.formatUnsupported` | The release needs a newer version of this package. The last good copy stays open. |
 | `.failed` | See `reason`: `.network`, `.manifest`, `.checksum`, `.gunzip`, `.parse` or `.storage`. The last good copy stays open. |
 
-Calls made while a check runs share it. Cancelling the calling task stops the check, unless another call, or the check `open` started, is waiting for it too.
+Calls made while a check runs share it. Cancelling the calling task stops the check, unless another call, or the check `open` started, is waiting for it too. Letting go of the `Places` stops any check.
 
 ## Attribution
 
@@ -81,13 +83,13 @@ Every screen that shows Open Camping DB data, including a map, a list or a place
 
 | Parameter | Default | |
 | --- | --- | --- |
-| `folder` | a folder in Application Support | Where the release is kept. It is left out of device backups. Keep one `Places` per folder at a time, and do not share a folder between an app and its extensions. |
+| `folder` | a folder in Application Support | Where the release is kept. Pass one used for nothing else: the package removes its own leftovers there (files named `ocdb-*.db`, `download-*` and `changeset-*`) and leaves the whole folder out of device backups. Keep one `Places` per folder at a time, and do not share a folder between an app and its extensions. |
 | `bundled` | none | A release shipped in the app. The newer of it and the stored copy opens: the stored one when either's time cannot be read. |
 | `checksForUpdates` | `true` | Whether to check after opening. With `false`, nothing is fetched unless there is no copy at all. |
 | `manifestURL` | the latest release's manifest | Must be https. |
-| `rewriteURL` | none | Changes each data file's url before it is fetched, for example to go through your own server. |
 | `downloader` | `URLSessionDownloader()` | Makes the requests. Pass `URLSessionDownloader(session:)` for a session of your own, such as one that waits for Wi-Fi, or your own `ReleaseDownloader`. |
 | `onUpdate` | none | Called on no particular thread each time a check finishes. |
+| `rewriteURL` | none | Changes each data file's url before it is fetched, for example to go through your own server. |
 
 It throws `OpenError`, with a `reason`, when there is no copy and none could be downloaded.
 
@@ -98,7 +100,7 @@ It throws `OpenError`, with a `reason`, when there is no copy and none could be 
 | `near(latitude:longitude:radiusKm:kinds:groups:limit:)` | Places within `radiusKm` (25) of a point, nearest first, at most `limit` (50). |
 | `get(_:)` | The place with this id. A merged id leads to the place it was merged into. Nil when the id was removed. |
 | `resolveID(_:)` | The id a stored id points at now, or nil when it was removed. Use it to move a saved favourite or note. |
-| `count()`, `all()` | How many places there are, and every one. `all()` is slow and takes a lot of memory: use `near` and `get`. |
+| `count()`, `all()` | How many places there are, and every one. `all()` is slow and takes a lot of memory: use `near` and `get`. Like `near`, it leaves out a place whose record cannot be read, which no release should hold. |
 | `info`, `dataVersion`, `attribution` | The open release. |
 | `update()`, `lastUpdate` | See [Updates](#updates). |
 
@@ -115,7 +117,7 @@ Kinds, sources and other lists may gain values in any release. Each is a type th
 ## What is checked
 
 - Every download is checked against the size and SHA-256 in the manifest before it is used.
-- The database and changesets are fetched only from the release downloads the manifest's database is in: https, the same host, and under the same path. A changeset listed anywhere else is ignored. Trust in the manifest itself rests on its https address.
+- The database and changesets are fetched only from the release downloads the manifest's database is in: https, the same host, and under the same path. Redirects are followed only to https. A changeset listed anywhere else is ignored. Trust in the manifest itself rests on its https address.
 - A changeset is applied only when every change finds the exact row it was made from, in one transaction, on a copy.
 - A release of a newer `format_version` than the package reads, or of another database layout, is refused, and the last good copy stays open.
 

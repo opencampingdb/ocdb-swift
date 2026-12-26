@@ -328,6 +328,8 @@ final class Server: ReleaseDownloader, @unchecked Sendable {
 final class FaultyStore: FileStore, @unchecked Sendable {
     var failsApply = false
     var failsPointer = false
+    /// Seconds each unpacking takes longer.
+    var unpackDelay = 0.0
     var failsOpen: (String) -> Bool = { _ in false }
     let applied = Locked<[Int]>([])
     let written = Locked<[String]>([])
@@ -336,6 +338,11 @@ final class FaultyStore: FileStore, @unchecked Sendable {
         if failsPointer, name == "database.json" { throw DownloadError(message: "disk full") }
         try super.write(data, to: name)
         written.withLock { $0.append(name) }
+    }
+
+    override func gunzip(_ from: String, to name: String, limit: Int?) throws {
+        Thread.sleep(forTimeInterval: unpackDelay)
+        try super.gunzip(from, to: name, limit: limit)
     }
 
     override func open(_ name: String) throws -> SQLiteConnection {

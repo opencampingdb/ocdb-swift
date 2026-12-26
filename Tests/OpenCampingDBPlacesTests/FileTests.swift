@@ -1,6 +1,10 @@
 import Foundation
 import Testing
 
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
 @testable import OpenCampingDBPlaces
 
 @Suite struct FileTests {
@@ -35,12 +39,25 @@ import Testing
         try FileStore.gunzip(packed, to: target)
         #expect(try Data(contentsOf: target) == Data("onetwo".utf8))
 
+        #expect(throws: (any Error).self) { try FileStore.gunzip(packed, to: target, limit: 5) }
+        try FileStore.gunzip(packed, to: target, limit: 6)
+
         let whole = try gzip(data)
         var damaged = whole
         damaged[damaged.count / 2] ^= 0xff
         for bad in [damaged, whole.dropLast(9), Data(), Data("plain text".utf8), whole + Data("rubbish".utf8)] {
             try bad.write(to: packed)
             #expect(throws: (any Error).self) { try FileStore.gunzip(packed, to: target) }
+        }
+    }
+
+    @Test func followsRedirectsOnlyToHTTPS() {
+        let url = URL(string: "https://example.org/a")!
+        let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil, headerFields: nil)!
+        for (target, follows) in [("https://example.net/b", true), ("http://example.net/b", false), ("file:///b", false)] {
+            let followed = Locked<Bool?>(nil)
+            StaysOnHTTPS().urlSession(.shared, task: URLSession.shared.dataTask(with: url), willPerformHTTPRedirection: response, newRequest: URLRequest(url: URL(string: target)!)) { followed.set($0 != nil) }
+            #expect(followed.value == follows)
         }
     }
 
