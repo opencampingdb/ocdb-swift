@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.iOS(.v16), .macOS(.v13)],
     products: [
         .library(name: "OpenCampingDBPlaces", targets: ["OpenCampingDBPlaces"]),
+        .library(name: "OpenCampingDBFeedback", targets: ["OpenCampingDBFeedback"]),
         // Downloads a release for an app to ship: swift run ocdb-bundle <folder>
         .executable(name: "ocdb-bundle", targets: ["ocdb-bundle"]),
     ],
@@ -18,6 +19,7 @@ let package = Package(
                 .target(name: "CZlib", condition: .when(platforms: [.linux])),
             ]
         ),
+        .target(name: "OpenCampingDBFeedback", dependencies: ["OpenCampingDBPlaces"]),
         .executableTarget(name: "ocdb-bundle", dependencies: ["OpenCampingDBPlaces"]),
         .systemLibrary(name: "CSQLite", providers: [.apt(["libsqlite3-dev"])]),
         .systemLibrary(name: "CZlib", providers: [.apt(["zlib1g-dev"])]),
@@ -29,5 +31,6 @@ let package = Package(
             ],
             resources: [.copy("Fixtures")]
         ),
+        .testTarget(name: "OpenCampingDBFeedbackTests", dependencies: ["OpenCampingDBFeedback"], resources: [.copy("Fixtures")]),
     ]
 )

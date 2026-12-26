@@ -1,8 +1,15 @@
 # Open Camping DB for Swift
 
-Read [Open Camping DB](https://github.com/opencampingdb/data) releases on iPhone, iPad and Mac. The package downloads the latest release, checks it, keeps a copy on the device, updates it only when a new release is out, and answers the common questions a Connecting app (an app that reads Open Camping DB releases) asks: what is near this point, what is this place, what do I call it, and what attribution do I show. It works offline once it has a copy.
+Read [Open Camping DB](https://github.com/opencampingdb/data) releases on iPhone, iPad and Mac, and send what travellers and owners say about the places in them. The package is in beta: calls may still change between minor versions.
 
-It does in Swift what [`@opencampingdb/places`](https://github.com/opencampingdb/places-js) does in JavaScript, on the release's SQLite database. It has no dependencies.
+| Library | What it does | In JavaScript |
+| --- | --- | --- |
+| `OpenCampingDBPlaces` | Reads the data, offline too | [`@opencampingdb/places`](https://github.com/opencampingdb/places-js) |
+| `OpenCampingDBFeedback` | Sends reports, reviews, checks and photos: see [Send feedback](#send-feedback) | [`@opencampingdb/feedback`](https://github.com/opencampingdb/feedback-engine/tree/main/packages/sdk) |
+
+Each does in Swift what the JavaScript package does. Neither has any dependencies.
+
+`OpenCampingDBPlaces` downloads the latest release, checks it, keeps a copy on the device, updates it only when a new release is out, and answers the common questions a Connecting app (an app that reads Open Camping DB releases) asks: what is near this point, what is this place, what do I call it, and what attribution do I show. It works offline once it has a copy.
 
 ## Install
 
@@ -10,10 +17,13 @@ iOS 16 or macOS 13, and Swift 6 (Xcode 16) or later. In Xcode, choose **File > A
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/opencampingdb/ocdb-swift", from: "0.1.0"),
+    .package(url: "https://github.com/opencampingdb/ocdb-swift", from: "0.1.0-beta.1"),
 ],
 targets: [
-    .target(name: "ExampleApp", dependencies: [.product(name: "OpenCampingDBPlaces", package: "ocdb-swift")]),
+    .target(name: "ExampleApp", dependencies: [
+        .product(name: "OpenCampingDBPlaces", package: "ocdb-swift"),
+        .product(name: "OpenCampingDBFeedback", package: "ocdb-swift"), // only to send feedback
+    ]),
 ]
 ```
 
@@ -123,7 +133,106 @@ Kinds, sources and other lists may gain values in any release. Each is a type th
 
 A copy shipped in the app is not checked against a SHA-256, as it is inside the app's own signature. Its release row is.
 
-The package makes no requests but those for the manifest and the files it names, and sends nothing about the user.
+`OpenCampingDBPlaces` makes no requests but those for the manifest and the files it names, and sends nothing about the user.
+
+## Send feedback
+
+`OpenCampingDBFeedback` sends what travellers and owners say about places to an Open Camping DB intake. The rules an app follows, what each fact and report may hold, and what the intake decides are in the [integration guide](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md). It is written for the JavaScript package, whose calls these match.
+
+1. Ask for an app key with the **App key** form in [feedback-engine](https://github.com/opencampingdb/feedback-engine/issues/new/choose). Until you have one, the public test key `ocdb-test-0000000000000000` answers reports, reviews and checks, and keeps nothing. Never ship it.
+2. Make one client and keep it for the life of the app. Two over the same storage would each save over the other's queue.
+3. Show `FeedbackConsent.title` and `.text` with an agree button, and pass `consent: true` only once the traveller agreed. Without it nothing is sent.
+
+```swift
+import OpenCampingDBFeedback
+
+var options = FeedbackOptions(endpoint: "https://ocdb-feedback-intake.scrytch.workers.dev", appKey: "ocdb-test-0000000000000000", appVersion: "1.0.0")
+options.onAnswered = { answer in
+    // What became of each item, now or on a later flush. `ref` is your own record's id.
+    if case .sent(let id, let decision) = answer.outcome { print(answer.ref ?? "", id, decision) }
+}
+let feedback = try FeedbackClient(options)
+
+let result = try await feedback.report(.fact(.showers, true, firstHand: .saysSo), about: .id(place.id), consent: hasAgreed, ref: "draft-1")
+switch result {
+case .sent(_, .live): print("Shown to everyone at once")
+case .sent: print("Sent, and checked before it shows")
+case .queued: print("Saved. It goes when there is a connection")
+case .rejected(let status): print("Refused", status)
+}
+```
+
+Everything but an owner's request or a photo is saved before it is sent, so nothing is lost offline. Call `flush()` when the app comes to the foreground. An item is dropped only when the intake itself refuses it, when it is over 30 days old, when the queue is over 100 items (the oldest goes, but never a request to erase something, and items being sent are not counted), or when the new place it waits for was dropped. `onAnswered` hears of each. A call throws `FeedbackError.invalid`, with every reason, when the intake would refuse the input, and then nothing is queued.
+
+### `FeedbackClient`
+
+| | |
+| --- | --- |
+| `report(_:about:...)` | A `Report`: `.fact`, `.doubt`, `.clear`, `.contact`, `.closed`, `.reopened`, `.wrongLocation`, `.name`, `.description`, `.kind`, `.remove`, `.commonsMismatch` or `.other`. |
+| `reportFacts(_:about:...)` | A traveller's edit of one place: every fact they set, checked together and sent at once. |
+| `addPlace(_:...)` | A place that is not in the data. Its id is `PlaceID.of(newPlace:)` of the id it was sent under. |
+| `review(_:of:...)`, `check(_:of:...)` | A review, and whether a place is still there. |
+| `reportReview(_:_:of:...)`, `eraseReviews(by:...)` | Reports a published review, and asks for a contributor's reviews to be removed. |
+| `withdraw(_:...)` | Takes back a place this install added, within 24 hours. |
+| `claimPlace`, `listPlace`, `updatePlace` | An owner's requests, sent at once and never queued. Show `FeedbackConsent.ownerTermsSummary` first. |
+| `flush(ignoringBackoff:)`, `pending()`, `queueSummary()`, `queuedRefs()` | Sends what is due, and how the queue stands. |
+| `newPlace(ref:)`, `progress(_:)` | Where a new place, and each contribution, is. |
+
+`report`, `reportFacts`, `addPlace`, `review` and `check` take `wait: false` to answer as soon as the input is saved, without waiting for the network.
+
+To say more about a place the traveller has just added, give `addPlace` a `ref` and name the place `.newPlace(ref:)`. Those items wait until the new place has its id.
+
+### `FeedbackOptions`
+
+| | Default | |
+| --- | --- | --- |
+| `storage` | `FileFeedbackStorage()` | Where the queue and device id are kept: files in the app's own folder in Application Support, left out of backups. |
+| `transport` | `URLSessionTransport()` | Makes the requests. It follows no redirect, which could carry the app key to another host. |
+| `attest`, `onAttestationRejected` | none | Proves the app is genuine: see below. |
+| `humanCheck` | none | Gives a Cloudflare Turnstile token, for an app key that needs one. |
+| `onAnswered`, `onQueueUnreadable` | none | Hear what became of each item, and of a stored queue that could not be read. Each may call the client. |
+| `timeout`, `maxQueueLength`, `maxQueueAge`, `maxBatchSize` | 30 seconds, 100, 30 days, 50 | |
+| `storagePrefix`, `deviceID` | `ocdb.feedback`, a stored random UUID | |
+
+### App Attest
+
+An app key may need each request to carry an App Attest assertion. Register a key as [section 7 of the guide](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md#7-prove-the-app-with-app-attest-or-play-integrity) says, then sign each body's SHA-256 with it:
+
+```swift
+options.attest = { request in
+    let assertion = try await DCAppAttestService.shared.generateAssertion(keyID, clientDataHash: Data(SHA256.hash(data: Data(request.body.utf8))))
+    return ["x-attest-platform": "ios", "x-attest-key-id": keyID, "x-attest-assertion": assertion.base64EncodedString()]
+}
+options.onAttestationRejected = { refusal in
+    if refusal.isKeyUnusable { forgetKey() } // register a new one before the next try
+}
+```
+
+`onAttestationRejected` is called for one refusal at a time. It can be called once more for a request that was already on its way with the old key. Ask again from it only once a new key is registered, as an intake that refuses again calls it again.
+
+### Check a form before it is sent
+
+`FeedbackText` tidies names and text (`tidyName`, `tidyText`, `formatPhone`) and finds what would be held (`firstProblem`). `FactName.accepts(_:)` says whether a fact takes a value. `FeedbackLinks` checks contacts and links, `OpeningHours` opening hours and open months, and `Charge` a charge. They answer as the intake does.
+
+### What changed since the last release
+
+The intake lists new places and changes that are already live at `GET /v1/places/recent`. Read it with `RecentList`, and lay the changes over a place with `place.withRecentChanges(_:dataVersion:)`. [The recent list](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md#the-recent-list) says how to show it.
+
+### Photos
+
+Open Camping DB holds no photos. `PhotoClient` sends them to a photo service of your own, made with Open Camping DB's photo kit: see [photos.md](https://github.com/opencampingdb/feedback-engine/blob/main/docs/photos.md).
+
+```swift
+let photos = try PhotoClient(
+    FeedbackOptions(endpoint: "https://photos.example.org", appKey: "example-key", appVersion: "1.0.0"),
+    newPlaces: .init(status: { try await feedback.newPlace(ref: $0) }, load: { try savedPhoto($0) }, onSettled: { settled in forgetPhoto(settled.key) })
+)
+let sent = try await photos.send(PhotoFiles(full: full, thumbnail: thumbnail), PhotoDetails(caption: "The river sites"), of: .id(place.id), contributor: contributor, consent: hasAgreed)
+```
+
+Both files must be upright JPEGs, `full` about 1600 px and up to 1.5 MB, `thumbnail` about 400 px and up to 200 KB. Where and when a photo was taken, and all its other metadata, is removed before it leaves the phone. That needs a file that can be read to its end: when `JPEG.metadata(JPEG.withoutMetadata(file))` is not empty, the file is damaged, so decode it and encode it again first. A photo is sent at once: on `.offline`, keep the files and try again. `newPlaces` is needed only for photos of a place that has no id yet, which wait for a later `flush`.
+
+The client also has `photoPass`, `vote`, `reportPhoto`, `removePhoto`, `erasePhotos`, `setHeroPhoto` and `progress`.
 
 ## Reporting problems
 
