@@ -162,7 +162,7 @@ case .rejected(let status): print("Refused", status)
 }
 ```
 
-Everything but an owner's request or a photo is saved before it is sent, so nothing is lost offline. Call `flush()` when the app comes to the foreground. An item is dropped only when the intake itself refuses it, when it is over 30 days old, when the queue is over 100 items (the oldest goes, but never a request to erase something), or when the new place it waits for was dropped. `onAnswered` hears of each. A call throws `FeedbackError.invalid`, with every reason, when the intake would refuse the input, and then nothing is queued.
+Everything but an owner's request or a photo is saved before it is sent, so nothing is lost offline. Call `flush()` when the app comes to the foreground. An item is dropped only when the intake itself refuses it, when it is over 30 days old, when the queue is over 100 items (the oldest goes, but never a request to erase something, and items being sent are not counted), or when the new place it waits for was dropped. `onAnswered` hears of each. A call throws `FeedbackError.invalid`, with every reason, when the intake would refuse the input, and then nothing is queued.
 
 ### `FeedbackClient`
 
@@ -207,6 +207,8 @@ options.onAttestationRejected = { refusal in
     if refusal.isKeyUnusable { forgetKey() } // register a new one before the next try
 }
 ```
+
+`onAttestationRejected` is called for one refusal at a time. Forget only the key that was refused, and ask again from it only once a new key is registered, as an intake that refuses again calls it again.
 
 ### Check a form before it is sent
 

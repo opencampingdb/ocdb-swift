@@ -50,22 +50,30 @@ private actor Memory: FeedbackStorage {
     }
     /// The refs in the stored feedback queue.
     var refs: [String?] { values["ocdb.feedback.queue"].flatMap { JSON($0)?.array }?.map { $0["ref"]?.string } ?? [] }
-    func remove(_ key: String) { values[key] = nil }
+    var keeps = false
+    func keep(_ keeps: Bool) { self.keeps = keeps }
+    func remove(_ key: String) throws {
+        if keeps, key == "ocdb.feedback.queue" { throw CocoaError(.fileWriteUnknown) }
+        values[key] = nil
+    }
 }
 
-/// An intake whose first request waits until `release`.
+/// An intake whose first request, or another, waits until `release`.
 private actor SlowIntake: FeedbackTransport {
     private(set) var count = 0
     private var held: CheckedContinuation<Void, Never>?
+    private let holding: Int
+
+    init(holding: Int = 1) { self.holding = holding }
 
     func send(_ request: FeedbackRequest) async -> FeedbackResponse {
         count += 1
         let id = count
-        if id == 1 { await withCheckedContinuation { held = $0 } }
+        if id == holding { await withCheckedContinuation { held = $0 } }
         return .json(202, ["id": .string("fb_\(String(repeating: "0", count: 25))\(id)")])
     }
 
-    /// Waits for the first request.
+    /// Waits for the request it holds.
     func reached() async throws { while held == nil { try await Task.sleep(nanoseconds: 1_000_000) } }
 
     func release() {
@@ -315,6 +323,36 @@ private func options(_ transport: any FeedbackTransport, _ storage: any Feedback
         #expect(await told.all == ["refused", "a", "after", "again"])
     }
 
+    @Test(.timeLimit(.minutes(1))) func aSentPlaceIsKnownAfterTheAppClosesMidFlush() async throws {
+        let (intake, storage) = (SlowIntake(holding: 2), Memory())
+        var options = options(intake, storage)
+        options.maxBatchSize = 1
+        let client = try FeedbackClient(options)
+        try await client.addPlace(NewPlace(at: Location(lat: -30, lon: 150), name: "River Bend"), consent: true, ref: "np", wait: false)
+        async let second = client.report(.closed(), about: .newPlace(ref: "np"), consent: true, ref: "a")
+        try await intake.reached()
+        try await client.report(.closed(), about: .id(place), consent: true, ref: "b", wait: false)
+        #expect(await storage.refs == ["a", "b"])
+        #expect(try await FeedbackClient(options).newPlace(ref: "np") == .sent(place: "ocdb_\(String(repeating: "0", count: 25))1"))
+        await intake.release()
+        _ = try await second
+    }
+
+    @Test func anItemSentBeforeAFailedSaveIsNotSentAgain() async throws {
+        let (intake, storage, heard) = (Intakes(), Memory(), Heard<Answer>())
+        var options = options(intake, storage)
+        options.onAnswered = { await heard.hear($0) }
+        let client = try FeedbackClient(options)
+        await storage.keep(true)
+        try await client.report(.closed(), about: .id(place), consent: true, ref: "a")
+        await #expect(throws: FeedbackError.self) { try await client.report(.closed(), about: .id("nowhere"), consent: true) }
+        await storage.keep(false)
+        try await client.flush()
+        #expect(await heard.all.map(\.ref) == ["a"])
+        #expect(await intake.requests.count == 1)
+        #expect(await storage.refs == [])
+    }
+
     @Test func aFactGivenTwiceIsRefused() async throws {
         let client = try FeedbackClient(options(Intakes()))
         await #expect(throws: FeedbackError.invalid(["showers is given twice"])) {
@@ -409,7 +447,9 @@ private func options(_ transport: any FeedbackTransport, _ storage: any Feedback
     @Test(.timeLimit(.minutes(1))) func theAppsHooksMayFlushAndAskAgain() async throws {
         let (settled, refused, box) = (Heard<PhotoSettled>(), Heard<AttestationRefusal>(), Heard<PhotoClient>())
         let refusal = FeedbackResponse.json(401, ["error": "attestation_invalid"])
-        let intake = Intakes([refusal, refusal, .json(200, ["pass": "p", "expires": .string(Timestamp.text(Date(timeIntervalSince1970: vectorsNow.timeIntervalSince1970 + 3600)))]), .json(202, ["id": "pho_1"])])
+        let pass = FeedbackResponse.json(200, ["pass": "p", "expires": .string(Timestamp.text(Date(timeIntervalSince1970: vectorsNow.timeIntervalSince1970 + 3600)))])
+        // The upload is refused, then the pass the hook asks for. The second refusal waits for the hook to end.
+        let intake = Intakes([refusal, refusal, .json(202, ["id": "pho_1"]), pass])
         let isSent = Heard<Bool>()
         var options = options(intake)
         options.onAttestationRejected = {
@@ -430,6 +470,7 @@ private func options(_ transport: any FeedbackTransport, _ storage: any Feedback
         await isSent.hear(true)
         try await photos.flush()
         #expect(await refused.all.count == 2)
+        #expect(await intake.requests.count == 4)
         #expect(await settled.all.map(\.outcome) == [.sent(id: "pho_1", place: place)])
     }
 

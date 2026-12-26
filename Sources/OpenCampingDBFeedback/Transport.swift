@@ -52,10 +52,11 @@ public struct URLSessionTransport: FeedbackTransport {
         sent.httpBody = request.body
         for (name, value) in request.headers { sent.setValue(value, forHTTPHeaderField: name) }
         let (body, response) = try await session.data(for: sent, delegate: RefusesRedirects())
-        // Linux's URLSession does not ask RefusesRedirects, so check where the answer came from too.
-        guard let response = response as? HTTPURLResponse, response.url?.absoluteString.lowercased() == request.url.absoluteString.lowercased() else {
-            throw URLError(.badServerResponse)
-        }
+        guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        #if canImport(FoundationNetworking)
+        // Linux's URLSession does not ask RefusesRedirects, so check where the answer came from.
+        if response.url?.absoluteString.lowercased() != request.url.absoluteString.lowercased() { throw URLError(.badServerResponse) }
+        #endif
         return FeedbackResponse(status: response.statusCode, retryAfter: response.value(forHTTPHeaderField: "Retry-After"), body: body)
     }
 }

@@ -55,17 +55,12 @@ actor Intake {
 
     /// Runs `work` after every earlier one is done, whatever happens to the task that asked.
     ///
-    /// Work that fails may have changed the queue in memory without saving it, so the next reads it from storage again.
+    /// The queue in memory changes only once a save has gone through, or in a step that cannot fail, so work that fails leaves it right.
     func serial<T: Sendable>(_ work: @escaping @Sendable (isolated Intake) async throws -> T) async throws -> T {
         let before = last
         let running = Task {
             await before?.value
-            do {
-                return try await work(self)
-            } catch {
-                self.cachedQueue = nil
-                throw error
-            }
+            return try await work(self)
         }
         last = Task { _ = await running.result }
         return try await running.value
@@ -164,6 +159,8 @@ actor Intake {
     }
 
     private var cachedNewPlaces: [String: Followed]?
+    /// Whether `cachedNewPlaces` holds something storage does not. It is saved before the queue, so a sent place's id is never lost with its item.
+    private var hasUnsavedPlaces = false
 
     private func readNewPlaces() async throws -> [String: Followed] {
         if let cachedNewPlaces { return cachedNewPlaces }
@@ -188,6 +185,7 @@ actor Intake {
             (ref, .object(JSONObject([("place", followed.place.map(JSON.string)), ("dropped", followed.place == nil ? .bool(true) : nil), ("at", .number(followed.at))])))
         })
         try await write(places.isEmpty ? nil : .object(stored), "newplaces")
+        hasUnsavedPlaces = false
     }
 
     private var cachedDevice: String?
@@ -263,9 +261,14 @@ actor Intake {
     }
 
     /// Tells the app of refused attestations, once the send that met them is over, so the app may call the client.
+    /// One call at a time, so two refusals do not both register a new key. A call made meanwhile leaves its refusal to the one telling.
     func tellRefusals() async {
+        if isTellingRefusals { return }
+        isTellingRefusals = true
         while !refusals.isEmpty { await options.onAttestationRejected?(refusals.removeFirst()) }
+        isTellingRefusals = false
     }
+    private var isTellingRefusals = false
 
     // MARK: Settling answers
 
@@ -329,7 +332,7 @@ actor Intake {
     /// The keys of the items a call is waiting on, with what became of each.
     private var awaited: Set<String> = []
     private var outcomes: [String: Answer.Outcome] = [:]
-    /// Answers for the app, kept until the queue is saved.
+    /// Answers for the app, told in order once the flush or save that settled them is over.
     private var answers: [Answer] = []
     /// Answers the app has been given and has not finished with.
     private var telling: [Int: Answer] = [:]
@@ -343,6 +346,7 @@ actor Intake {
             if case .sent(let id, _) = outcome { place = PlaceID.of(newPlace: id) }
             // One sent without a readable id cannot be followed, so its items are dropped too.
             cachedNewPlaces?[ref] = Followed(place: place.flatMap { Validation.placeID.matches($0) ? $0 : nil }, at: now)
+            hasUnsavedPlaces = true
         }
         if options.onAnswered != nil { answers.append(Answer(ref: item.ref, type: item.type, outcome: outcome)) }
     }
@@ -382,7 +386,7 @@ actor Intake {
     /// The items a flush is sending or has settled, which a full queue does not drop.
     private var sending: Set<String> = []
 
-    /// A flush as it goes, by the items' keys, as the queue can be read from storage again while a request is under way.
+    /// A flush as it goes, by the items' keys, as other calls change the queue while a request is under way.
     private struct Flush: Sendable {
         let start: Double
         let ignoresBackoff: Bool
@@ -485,8 +489,8 @@ actor Intake {
     private func save(_ flush: Flush) async throws -> FlushResult {
         let kept = try await readQueue().filter { !flush.done.contains($0.key) }
         do {
-            try await writeQueue(kept)
             try await writeNewPlaces()
+            try await writeQueue(kept)
         } catch {
             // With nothing settled, the failed save is the answer. Otherwise the outcomes stand, and a later save, or a
             // resend under the same key after a restart, puts the stored queue right.
@@ -610,6 +614,7 @@ actor Intake {
         while queue.filter({ !sending.contains($0.key) }).count > options.maxQueueLength,
             let oldest = queue.firstIndex(where: { !Self.erasures.contains($0.type) && !sending.contains($0.key) })
         { pushedOut.append(queue.remove(at: oldest)) }
+        if hasUnsavedPlaces { try await writeNewPlaces() }
         try await writeQueue(queue)
         if waits { awaited.formUnion(keys) }
         // Only once the save has gone through, as a failed one leaves these items in the queue.
