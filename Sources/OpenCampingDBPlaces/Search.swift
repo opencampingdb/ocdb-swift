@@ -35,7 +35,7 @@ struct SearchIndex: Sendable {
         let sql = """
             SELECT rowid, kind, "group", lat, lon, name, json_extract(record, '$.label.text'),
                    json_extract(record, '$.facts.address.suburb'), json_extract(record, '$.facts.locality.name'), json_extract(record, '$.facts.address.state')
-            FROM places WHERE CASE typeof(record) WHEN 'text' THEN json_valid(record) ELSE 0 END ORDER BY rowid
+            FROM places WHERE CASE typeof(record) WHEN 'text' THEN json_valid(record) ELSE 0 END ORDER BY id
             """
         var kindWords: [String: [UInt8]] = [:]
         _ = try connection.rows(sql) { row in
@@ -93,7 +93,8 @@ struct SearchIndex: Sendable {
                 if a.rank != b.rank { return a.rank < b.rank }
                 if let near = a.distance, let far = b.distance, near != far { return near < far }
                 let (first, second) = (words[a.entry.name..<a.entry.end], words[b.entry.name..<b.entry.end])
-                if first.elementsEqual(second) { return a.entry.row < b.entry.row }
+                // Entries are in the order of their ids, so an updated copy answers as a fresh one does.
+                if first.elementsEqual(second) { return a.entry.name < b.entry.name }
                 return first.lexicographicallyPrecedes(second)
             }
         }
