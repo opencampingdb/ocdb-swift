@@ -88,10 +88,12 @@ class FileStore: @unchecked Sendable {
 
     func gunzip(_ from: URL, to name: String) throws { try Self.gunzip(from, to: url(name)) }
 
+    /// A gzip file that does not unpack, as against one there is no room to unpack.
+    struct Damaged: Error, CustomStringConvertible { let description: String }
+
     /// Unpacks a gzip file, a piece at a time. Stops once it is larger than
     /// `limit`, the size the manifest gives, so a file cannot fill the disk.
     static func gunzip(_ from: URL, to target: URL, limit: Int? = nil) throws {
-        struct Damaged: Error, CustomStringConvertible { let description: String }
         let input = try FileHandle(forReadingFrom: from)
         defer { try? input.close() }
         try Data().write(to: target)

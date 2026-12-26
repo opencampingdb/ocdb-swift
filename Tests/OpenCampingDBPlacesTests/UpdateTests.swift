@@ -232,6 +232,23 @@ private let manifest = manifestURL.absoluteString
         #expect(try await launch(folder, first.server).places.dataVersion == dataVersion(3))
     }
 
+    @Test func answersAFullDiskAsStorageAndTriesTheChangesetsAgain() async throws {
+        let first = try await Opened()
+        let next = try first.server.publish(TestRelease(Edits(n: 2, places: release2Places(), from: [first.release])))
+        first.store.failsUnpack = true
+        #expect(await first.places.update().reason == .storage)
+        first.store.failsUnpack = false
+
+        first.store.failsApply = true
+        first.store.applyError = SQLiteError(code: 13, message: "database or disk is full")
+        #expect(await first.places.update().reason == .storage)
+        first.store.failsApply = false
+        first.server.forgetRequests()
+        #expect(await first.places.update() == updated2)
+        #expect(first.server.requests == [manifest, next.changesetURLs[0]])
+        #expect(try first.folder.files == first.folder.expected())
+    }
+
     @Test func ignoresAReleaseTimeMoreThanADayAhead() async throws {
         let first = try await Opened(Edits(n: 9, dataVersion: "20991201T000000Z-0000009", generated: "2099-12-01T00:00:00Z"))
         try first.server.publish(TestRelease(Edits(n: 2, places: release2Places())))

@@ -332,6 +332,8 @@ final class FaultyStore: FileStore, @unchecked Sendable {
     /// Kept for as long as anything uses the store: Apple's SQLite fails when its file goes.
     var temporary: TemporaryFolder?
     var failsApply = false
+    var applyError: any Error = DownloadError(message: "the apply failed")
+    var failsUnpack = false
     var failsPointer = false
     /// The pointer is written, then the write reports a failure.
     var failsPointerAfter = false
@@ -356,6 +358,7 @@ final class FaultyStore: FileStore, @unchecked Sendable {
 
     override func gunzip(_ from: String, to name: String, limit: Int?) throws {
         Thread.sleep(forTimeInterval: unpackDelay)
+        if failsUnpack { throw DownloadError(message: "no space left on device") }
         try super.gunzip(from, to: name, limit: limit)
     }
 
@@ -365,7 +368,7 @@ final class FaultyStore: FileStore, @unchecked Sendable {
     }
 
     override func apply(_ changesets: [String], to name: String) throws {
-        if failsApply { throw DownloadError(message: "the apply failed") }
+        if failsApply { throw applyError }
         try super.apply(changesets, to: name)
         applied.withLock { $0.append(changesets.count) }
     }

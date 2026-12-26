@@ -102,6 +102,8 @@ actor Updater {
         }
         current.set(opened.release)
         if opened.release == nil {
+            // First, as what a stopped download left behind may be what fills the disk.
+            tidy()
             let result = await run()
             lastUpdate.set(result)
             if current.value == nil {
@@ -393,6 +395,8 @@ actor Updater {
             do {
                 try await offload { [store] in try store.apply(unpacked, to: file) }
             } catch {
+                // A full disk says nothing about the changesets, and the whole database would need more room.
+                if (error as? SQLiteError)?.isStorage == true { throw Stop(reason: .storage, message: Self.describe(error)) }
                 store.remove(file)
                 return (nil, Self.describe(error))
             }
@@ -460,7 +464,13 @@ actor Updater {
         guard found.sha256 == entry.sha256 else {
             throw Stop(reason: .checksum, message: "\(entry.file) has SHA-256 \(found.sha256), the manifest says \(entry.sha256)")
         }
-        try await step(.gunzip) { [store] in try await offload { try store.gunzip(packed, to: name, limit: entry.unpackedBytes) } }
+        try await step(.storage) { [store] in
+            do {
+                try await offload { try store.gunzip(packed, to: name, limit: entry.unpackedBytes) }
+            } catch let error as FileStore.Damaged {
+                throw Stop(reason: .gunzip, message: error.description)
+            }
+        }
     }
 
     /// Runs a step, answering a failure as `reason`, and stops after it when the run was cancelled.
@@ -471,7 +481,7 @@ actor Updater {
             return value
         } catch {
             if Task.isCancelled { throw Stop(reason: .network, message: "the update was stopped") }
-            throw Stop(reason: reason, message: Self.describe(error))
+            throw error as? Stop ?? Stop(reason: reason, message: Self.describe(error))
         }
     }
 
