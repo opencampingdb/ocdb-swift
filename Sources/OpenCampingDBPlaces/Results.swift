@@ -124,3 +124,19 @@ public struct NearbyPlace: Hashable, Sendable {
     public let place: Place
     public let distanceKm: Double
 }
+
+/// A place a search found.
+public struct FoundPlace: Hashable, Sendable {
+    public let place: Place
+    /// How far it is from the point the search was given, or nil when it was given none.
+    public let distanceKm: Double?
+}
+
+/// A place near a route.
+public struct RoutePlace: Hashable, Sendable {
+    public let place: Place
+    /// How far it is from the nearest point of the route, in a straight line.
+    public let distanceKm: Double
+    /// How far along the route that point is, from the route's start.
+    public let alongKm: Double
+}

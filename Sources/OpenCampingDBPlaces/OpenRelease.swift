@@ -10,6 +10,7 @@ final class OpenRelease: Sendable {
     let info: ReleaseInfo
     let connection: SQLiteConnection
     private let store: FileStore
+    private let index = Locked<SearchIndex?>(nil)
 
     /// Opens a database and reads its release row, refusing a format or layout this package does not read.
     init(_ file: String, in store: FileStore, source: ReleaseInfo.Source, layouts: [Int]) throws {
@@ -17,6 +18,16 @@ final class OpenRelease: Sendable {
         self.store = store
         connection = try store.open(file)
         info = try Self.info(connection, source, layouts)
+    }
+
+    /// The words to search by, read the first time they are asked for. A second caller waits for the first.
+    func searchIndex() throws -> SearchIndex {
+        try index.withLock { index in
+            if let index { return index }
+            let read = try SearchIndex(reading: connection)
+            index = read
+            return read
+        }
     }
 
     /// Marks the file to be removed once nothing reads it.

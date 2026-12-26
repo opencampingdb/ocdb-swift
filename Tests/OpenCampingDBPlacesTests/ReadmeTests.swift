@@ -12,6 +12,11 @@ private enum Readme {
         print(places.attribution)
     }
 
+    static func search(_ places: Places) throws {
+        let found = try places.search("lake epp", near: Location(lat: -36.9, lon: 144.6))
+        print(found)
+    }
+
     @MainActor static func showPlacesAgain() {}
 
     static func bundled(_ bundled: BundledRelease) async throws {
@@ -23,5 +28,6 @@ private enum Readme {
 
 @Test func theREADMEsCodeCompiles() {
     _ = Readme.quickstart
+    _ = Readme.search
     _ = Readme.bundled
 }
