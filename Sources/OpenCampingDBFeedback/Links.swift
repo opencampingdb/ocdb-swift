@@ -16,7 +16,9 @@ public enum FeedbackLinks {
         if fact == "address" { return Validation.addressProblems(value, "address").first }
         guard FactRules.contacts.contains(fact), FactRules.reportable[fact]?(value) == true, let text = value.string else { return "not a valid value for \(fact)" }
         if ["phone", "phone_2", "email"].contains(fact) { return nil }
-        guard let host = Validation.publicAddress(text)?.host else { return "must be an https address on a public website" }
+        guard var host = Validation.publicAddress(text)?.host else { return "must be an https address on a public website" }
+        // A final dot names the same host.
+        if host.hasSuffix(".") { host.removeLast() }
         if shorteners.contains(where: { isOn(host, $0) }) { return "must not be a link shortener" }
         guard let hosts = socialHosts[fact] else { return nil }
         return hosts.contains { isOn(host, $0) } ? nil : "must be on \(hosts.joined(separator: " or "))"

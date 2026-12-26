@@ -40,7 +40,8 @@ public struct RecentPlace: Hashable, Sendable, Identifiable {
     public let inDataAt: Date?
 
     init?(_ json: JSON) {
-        guard let id = json["id"]?.string, let lat = json["location"]?["lat"]?.number, let lon = json["location"]?["lon"]?.number, let standing = json["standing"]?.string,
+        guard let id = json["id"]?.string, let lat = json["location"]?["lat"]?.number, (-90...90).contains(lat), let lon = json["location"]?["lon"]?.number,
+            (-180...180).contains(lon), let standing = json["standing"]?.string,
             let added = json["added"]?.string.flatMap(Timestamp.date)
         else { return nil }
         self.id = id

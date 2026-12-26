@@ -154,7 +154,9 @@ struct SearchIndex: Sendable {
             }
         } else {
             let text = String(String.UnicodeScalarView(text.unicodeScalars.filter { !apostrophes.contains($0) }))
-            for scalar in text.decomposedStringWithCompatibilityMapping.lowercased().unicodeScalars {
+            for lower in text.decomposedStringWithCompatibilityMapping.lowercased().unicodeScalars {
+                // Whether a sigma ends its word is read in another way on each platform.
+                let scalar = lower == "\u{3c2}" ? "\u{3c3}" : lower
                 switch scalar.properties.generalCategory {
                 case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber, .letterNumber, .otherNumber:
                     for byte in String(scalar).utf8 { add(byte, &words) }
