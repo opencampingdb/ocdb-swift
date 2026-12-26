@@ -231,6 +231,9 @@ enum ChangesetPath {
     /// The most changesets one update applies. A longer path downloads the whole database instead.
     static let longest = 50
 
+    /// The most bytes the changesets of one update may unpack to, as each is held in memory. They usually come to a few MB.
+    static let largest = 64 << 20
+
     /// The fewest changesets that lead from `from` to `to`, or nil when none
     /// do. Of two paths with as few files, the one with more daily changesets wins.
     static func shortest(_ changesets: [ChangesetEntry], from: String, to: String) -> [ChangesetEntry]? {
@@ -263,12 +266,12 @@ enum ChangesetPath {
 
     /// Whether a path is worth applying rather than downloading the whole
     /// database: 1 to `longest` files, fewer bytes to download than the
-    /// database, and, when the manifest gives every size, fewer bytes unpacked.
+    /// database, and, by the sizes the manifest must give, fewer bytes unpacked and at most `largest`.
     static func isWorthTaking(_ path: [ChangesetEntry], insteadOf database: ManifestFile) -> Bool {
         guard (1...longest).contains(path.count) else { return false }
         guard path.reduce(0, { $0 + $1.file.bytes }) < database.bytes else { return false }
         let sizes = path.compactMap(\.file.unpackedBytes)
-        if let whole = database.unpackedBytes, sizes.count == path.count, sizes.reduce(0, +) >= whole { return false }
-        return true
+        let unpacked = sizes.reduce(0, +)
+        return sizes.count == path.count && unpacked <= largest && unpacked < database.unpackedBytes ?? .max
     }
 }

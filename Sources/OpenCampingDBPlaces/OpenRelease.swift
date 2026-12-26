@@ -11,6 +11,11 @@ final class OpenRelease: Sendable {
     let connection: SQLiteConnection
     private let store: FileStore
     private let index = Locked<SearchIndex?>(nil)
+    private let foundDamage = Locked(false)
+
+    /// Whether a read has found the file damaged, now or before the app was last closed.
+    var isDamaged: Bool { foundDamage.value || connection.isDamaged }
+    func markDamaged() { foundDamage.set(true) }
 
     /// Opens a database and reads its release row, refusing a format or layout this package does not read.
     init(_ file: String, in store: FileStore, source: ReleaseInfo.Source, layouts: [Int]) throws {
@@ -25,9 +30,14 @@ final class OpenRelease: Sendable {
         try index.withLock { index in
             if let index { return index }
             // On a connection of its own, so other reads need not wait for it.
-            let read = try SearchIndex(reading: store.open(file))
-            index = read
-            return read
+            do {
+                let read = try SearchIndex(reading: store.open(file))
+                index = read
+                return read
+            } catch {
+                if (error as? SQLiteError)?.isDamage == true { markDamaged() }
+                throw error
+            }
         }
     }
 

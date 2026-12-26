@@ -55,12 +55,14 @@ public enum UpdateFailure: String, Hashable, Sendable {
     case storage
 }
 
-/// Thrown by `Places.open` when there is no copy to open and none could be downloaded.
+/// Thrown by `Places.open` when there is no copy to open and none could be, or was to be, downloaded.
 public struct OpenError: LocalizedError, Sendable {
     public enum Reason: Hashable, Sendable {
         case failed(UpdateFailure)
         /// The latest release is of a format or layout this version of the package does not read.
         case formatUnsupported
+        /// There is no copy, and `open` was told not to download one.
+        case noCopy
     }
 
     public let reason: Reason

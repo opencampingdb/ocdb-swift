@@ -69,7 +69,9 @@ The first launch unpacks it to the app's own folder, which takes a second or so.
 
 With a copy on the device, `open` answers at once and then checks for a newer release without making you wait, at most once an hour. When there is one, it is swapped in and `onUpdate` hears of it: the same `Places` now answers from the new release, so show it again. With no copy at all, `open` downloads the whole database and waits for it.
 
-An update usually downloads a few kilobytes of changes (a changeset), applies them to a copy of the database and checks the result. When there is no path of changesets from the open release, or they do not apply, it downloads the whole database. The open copy is never written while the app reads it, and stays until the new one has been checked. So an update needs room for a second copy, about 165 MB, for a moment.
+An update usually downloads a few kilobytes of changes (a changeset), applies them to a copy of the database and checks the result. When there is no path of changesets from the open release, or one is damaged or does not apply, it downloads the whole database. The open copy is never written while the app reads it, and stays until the new one has been checked. So an update needs room for a second copy, about 165 MB, for a moment.
+
+When a read finds the copy on the device damaged, it throws, and the next `update()` or launch that checks downloads the whole database again, or takes the one shipped in the app when it is the same release.
 
 Call `await places.update()` to check at any time. Once a day is plenty. It never throws: it answers an `UpdateResult`.
 
@@ -96,12 +98,13 @@ Every screen that shows Open Camping DB data, including a map, a list or a place
 | `folder` | a folder in Application Support | Where the release is kept. Pass one used for nothing else: the package removes its own leftovers there (files named `ocdb-*.db`, `download-*` and `changeset-*`) and leaves the whole folder out of device backups. Keep one `Places` per folder at a time, and do not share a folder between an app and its extensions. |
 | `bundled` | none | A release shipped in the app. The newer of it and the stored copy opens: the stored one when either's time cannot be read. |
 | `checksForUpdates` | `true` | Whether to check after opening. With `false`, nothing is fetched unless there is no copy at all. |
+| `downloadsWhenMissing` | `true` | Whether to download the latest release when there is no copy at all. With `false`, `open` throws an `OpenError` whose reason is `.noCopy` instead. With `checksForUpdates` `false` too, `open` makes no request. |
 | `manifestURL` | the latest release's manifest | Must be https. |
 | `downloader` | `URLSessionDownloader()` | Makes the requests. Pass `URLSessionDownloader(session:)` for a session of your own, such as one that waits for Wi-Fi, or your own `ReleaseDownloader`. |
 | `onUpdate` | none | Called on no particular thread each time a check finishes. |
 | `rewriteURL` | none | Changes each data file's url before it is fetched, for example to go through your own server. |
 
-It throws `OpenError`, with a `reason`, when there is no copy and none could be downloaded.
+It throws `OpenError`, with a `reason`, when there is no copy and none could be, or was to be, downloaded.
 
 ### `Places`
 
@@ -124,9 +127,9 @@ The calls that read places are synchronous and may be made from any thread. They
 let found = try places.search("lake epp", near: Location(lat: -36.9, lon: 144.6))
 ```
 
-Every word typed must start a word of the place's name, Label, kind, suburb, nearest town or state, in any order, so "dump point broome" finds the dump points there. Capitals, accents and punctuation do not matter, and "Mt" finds "Mount". A match on the whole name comes first, then a name that starts with the text, a name with every word in it, a Label, and the rest. With `near`, the nearest of matches as good as each other comes first.
+Every word typed must start a word of the place's name, Label, kind, suburb, nearest town or state, in any order, so "dump point broome" finds the dump points there. Capitals, accents and punctuation do not matter, "Mt" finds "Mount", and "BIG4" finds "Big 4". A match on the whole name comes first, then a name that starts with the text, a name with every word in it, a Label, and the rest. With `near`, the nearest of matches as good as each other comes first.
 
-The first search of a release reads the words of every place, so call it off the main thread. Later ones take milliseconds.
+The first search of a release reads the words of every place, which takes a second or so, so call it off the main thread. Searches made meanwhile wait for it, each holding its thread. To have it done before anyone types, call `search("")` once in the background after opening and after each update. Later ones take milliseconds.
 
 ### `Place`
 
@@ -139,7 +142,7 @@ Kinds, sources and other lists may gain values in any release. Each is a type th
 ## What is checked
 
 - Every download is checked against the size and SHA-256 in the manifest before it is used.
-- The database and changesets are fetched only from the release downloads the manifest's database is in: https, the same host, and under the same path. Redirects are followed only to https. A changeset listed anywhere else is ignored. Trust in the manifest itself rests on its https address.
+- The database and changesets are fetched only from the release downloads the manifest's database is in: https, the same host, and under the same path. Redirects are followed only to https, and no cookies are kept or sent. A changeset listed anywhere else is ignored. Trust in the manifest itself rests on its https address.
 - A changeset is applied only when every change finds the exact row it was made from, in one transaction, on a copy.
 - A release of a newer `format_version` than the package reads, or of another database layout, is refused, and the last good copy stays open.
 

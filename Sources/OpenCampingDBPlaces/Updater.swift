@@ -28,6 +28,8 @@ actor Updater {
         /// did not hold its release or was of a format or layout this package
         /// does not read: not downloaded again until the manifest changes or the package reads more.
         static let databaseFailed = "database-failed.txt"
+        /// The database file a read found damaged, for the next launch to replace.
+        static let damaged = "damaged.txt"
     }
 
     private struct Pointer: Codable {
@@ -36,7 +38,11 @@ actor Updater {
         var generated: String?
     }
 
-    private struct Checked: Codable { let checked_at: Double }
+    private struct Checked: Codable {
+        let checked_at: Double
+        /// True when the check failed for want of room.
+        var full: Bool?
+    }
 
     /// A file the pointer names, and the release it says the file holds.
     private typealias StoredFile = (file: String, release: ReleaseID?)
@@ -81,8 +87,9 @@ actor Updater {
     // MARK: Opening
 
     /// Opens the stored copy or the bundled one, whichever is newer, or downloads one when there is neither.
-    func open(checksForUpdates: Bool) async throws {
+    func open(checksForUpdates: Bool, downloadsWhenMissing: Bool = true) async throws {
         var opened = await offload { [store, settings] in Self.openStored(store, settings.layouts) }
+        if let release = opened.release, recall(Key.damaged) == release.file { release.markDamaged() }
         unopened = opened.unopened
         hasUnreadPointer = opened.unread
         var bundleError: String?
@@ -104,15 +111,19 @@ actor Updater {
         if opened.release == nil {
             // First, as what a stopped download left behind may be what fills the disk.
             tidy()
+            let extra = bundleError.map { " (the bundled database could not be read: \($0))" } ?? ""
+            guard downloadsWhenMissing else {
+                let why = unopened != nil || hasUnreadPointer ? "the stored copy could not be read for now" : "there is no copy to open"
+                throw OpenError(reason: .noCopy, message: "\(why), and none is to be downloaded\(extra)")
+            }
             let result = await run()
             lastUpdate.set(result)
             if current.value == nil {
-                let extra = bundleError.map { " (the bundled database could not be read: \($0))" } ?? ""
                 throw OpenError(
                     reason: result.status == .formatUnsupported ? .formatUnsupported : .failed(result.reason ?? .manifest),
                     message: "no copy to open and the download failed: \(result.message ?? "no copy")\(extra)")
             }
-        } else if checksForUpdates, isCheckDue() {
+        } else if checksForUpdates, current.value?.isDamaged == true || isCheckDue() {
             // Nobody waits for this one, so nothing stops it.
             _ = share()
         }
@@ -140,7 +151,8 @@ actor Updater {
     /// Copies the bundled database into the folder and opens it. Nil when it is not known to be newer than the stored one.
     private static func openBundled(_ bundled: BundledRelease, insteadOf stored: OpenRelease?, namesIt: Bool, _ store: FileStore, _ layouts: [Int]) throws -> OpenRelease? {
         let manifest = try Manifest(json: Data(contentsOf: bundled.manifest))
-        if let stored, !stored.info.id.isOlder(than: manifest.release) { return nil }
+        // One found damaged gives way to the same release too.
+        if let stored, !stored.info.id.isOlder(than: manifest.release), !(stored.isDamaged && stored.info.dataVersion == manifest.release.dataVersion) { return nil }
         let file = newDatabaseName()
         do {
             if try FileStore.isGzip(bundled.database) {
@@ -171,11 +183,11 @@ actor Updater {
         }
     }
 
-    /// Whether the last check was an hour ago or more. One noted in the future, by a clock since put right, counts as due.
+    /// Whether the last check was an hour ago or more, or a day when it ran out of room. One noted in the future, by a clock since put right, counts as due.
     private func isCheckDue() -> Bool {
         guard let data = try? store.read(Key.checked), let last = try? JSONDecoder().decode(Checked.self, from: data) else { return true }
         let elapsed = Date().timeIntervalSince1970 - last.checked_at / 1000
-        return elapsed < 0 || elapsed >= Places.checkInterval
+        return elapsed < 0 || elapsed >= (last.full == true ? Places.checkIntervalWhenFull : Places.checkInterval)
     }
 
     // MARK: Sharing a run
@@ -251,7 +263,7 @@ actor Updater {
         if result.stored == true { unopened = nil }
         // One that was stopped or could not fetch the manifest is not noted, or an app that lets go of its
         // Places early, or was opened with no signal, would not check again for an hour.
-        if hasFetchedManifest, !Task.isCancelled, let data = try? JSONEncoder().encode(Checked(checked_at: (Date().timeIntervalSince1970 * 1000).rounded())) {
+        if hasFetchedManifest, !Task.isCancelled, let data = try? JSONEncoder().encode(Checked(checked_at: (Date().timeIntervalSince1970 * 1000).rounded(), full: result.reason == .storage ? true : nil)) {
             // Without it the next opening checks again, which is harmless.
             try? store.write(data, to: Key.checked)
         }
@@ -287,7 +299,7 @@ actor Updater {
         }
         let open = current.value
         if let open {
-            if manifest.release.dataVersion == open.info.dataVersion, layout == open.info.layoutVersion {
+            if manifest.release.dataVersion == open.info.dataVersion, layout == open.info.layoutVersion, !open.isDamaged {
                 storeAgain()
                 return answer(.upToDate)
             }
@@ -303,12 +315,10 @@ actor Updater {
         let attempt = "\(manifest.release.dataVersion) \(database.sha256)"
         var next: OpenRelease?
         var applyError: String?
-        if let open, open.info.layoutVersion == layout, recall(Key.applyFailed) != attempt,
+        if let open, !open.isDamaged, open.info.layoutVersion == layout, recall(Key.applyFailed) != attempt,
             let path = ChangesetPath.shortest(manifest.changesets, from: open.info.dataVersion, to: manifest.release.dataVersion),
             ChangesetPath.isWorthTaking(path, insteadOf: database) {
-            (next, applyError) = try await apply(path, home, to: open, reaching: manifest.release)
-            // Changesets that fail to apply once fail the same way again.
-            if applyError != nil { remember(attempt, as: Key.applyFailed) }
+            (next, applyError) = try await apply(path, home, to: open, reaching: manifest.release, attempt)
         }
         do {
             let release: OpenRelease
@@ -348,6 +358,7 @@ actor Updater {
         isUnstored = storageError != nil
         remember(nil, as: Key.applyFailed)
         remember(nil, as: Key.databaseFailed)
+        if storageError == nil { remember(nil, as: Key.damaged) }
         let messages = [applyError.map { "the changesets did not apply (\($0)), so the whole database was downloaded" }, storageError].compactMap { $0 }
         return answer(.updated, stored: storageError == nil, message: messages.isEmpty ? nil : messages.joined(separator: "; "))
     }
@@ -384,12 +395,16 @@ actor Updater {
 
     /// Downloads a path of changesets and applies them to a copy of the open
     /// database, which is never written itself. No release when they did not
-    /// lead to the manifest's, with an error when they did not apply.
-    private func apply(_ path: [ChangesetEntry], _ home: Downloads, to open: OpenRelease, reaching release: ReleaseID) async throws -> (OpenRelease?, String?) {
+    /// lead to the manifest's, with an error when one was damaged or they did not apply.
+    private func apply(_ path: [ChangesetEntry], _ home: Downloads, to open: OpenRelease, reaching release: ReleaseID, _ attempt: String) async throws -> (OpenRelease?, String?) {
         let file = Self.newDatabaseName()
         let unpacked = path.indices.map { "changeset-\(file)-\($0).bin" }
         defer { unpacked.forEach(store.remove) }
-        for (entry, name) in zip(path, unpacked) { try await fetch(entry.file, home, unpackedTo: name) }
+        do {
+            for (entry, name) in zip(path, unpacked) { try await fetch(entry.file, home, unpackedTo: name) }
+        } catch let stop as Stop where stop.reason == .checksum || stop.reason == .gunzip {
+            return (nil, stop.message)
+        }
         do {
             try await step(.storage) { [store] in try await offload { try store.copy(store.url(open.file), to: file) } }
             do {
@@ -398,6 +413,8 @@ actor Updater {
                 // A full disk says nothing about the changesets, and the whole database would need more room.
                 if (error as? SQLiteError)?.isStorage == true { throw Stop(reason: .storage, message: Self.describe(error)) }
                 store.remove(file)
+                // Changesets that fail to apply once fail the same way again.
+                remember(attempt, as: Key.applyFailed)
                 return (nil, Self.describe(error))
             }
             let applied = try? await offload { [store, settings] in try Self.open(file, .download, store, settings.layouts) }
@@ -481,8 +498,28 @@ actor Updater {
             return value
         } catch {
             if Task.isCancelled { throw Stop(reason: .network, message: "the update was stopped") }
-            throw error as? Stop ?? Stop(reason: reason, message: Self.describe(error))
+            throw error as? Stop ?? Stop(reason: Self.isDiskFull(error) ? .storage : reason, message: Self.describe(error))
         }
+    }
+
+    /// Whether an error, or one it came from, says the disk is full, whatever the step was.
+    private static func isDiskFull(_ error: any Error) -> Bool {
+        var next: NSError? = error as NSError
+        for _ in 0..<5 {
+            guard let error = next else { return false }
+            switch error.domain {
+            case NSPOSIXErrorDomain where error.code == Int(ENOSPC) || error.code == Int(EDQUOT): return true
+            case NSCocoaErrorDomain where error.code == CocoaError.Code.fileWriteOutOfSpace.rawValue: return true
+            default: next = error.userInfo[NSUnderlyingErrorKey] as? NSError
+            }
+        }
+        return false
+    }
+
+    /// Remembers that a read found a release's file damaged, so that this launch's next check, and the next launch, replace it.
+    func noteDamage(to release: OpenRelease) {
+        release.markDamaged()
+        if current.value === release { remember(release.file, as: Key.damaged) }
     }
 
     // MARK: The folder

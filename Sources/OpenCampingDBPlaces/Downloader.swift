@@ -40,7 +40,10 @@ public struct URLSessionDownloader: ReleaseDownloader {
 
     private func request(_ url: URL) -> URLRequest {
         // A cached manifest would hide a new release.
-        URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        // The host's cookies would tell one device's requests from another's.
+        request.httpShouldHandleCookies = false
+        return request
     }
 
     private func check(_ response: URLResponse, _ url: URL) throws {
@@ -54,7 +57,10 @@ public struct URLSessionDownloader: ReleaseDownloader {
 /// Follows redirects from https to https alone. Refused, a redirect is itself the answer, which is not 2xx.
 final class StaysOnHTTPS: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(request.url?.isHTTPS == true ? request : nil)
+        guard request.url?.isHTTPS == true else { return completionHandler(nil) }
+        var request = request
+        request.httpShouldHandleCookies = false
+        completionHandler(request)
     }
 }
 

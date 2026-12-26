@@ -170,10 +170,10 @@ private let manifest = manifestURL.absoluteString
     @Test func keepsTheOpenCopyWhenADownloadIsDamagedOrStopsShort() async throws {
         let first = try await Opened()
         let next = try first.server.publish(TestRelease(Edits(n: 2, places: release2Places(), from: [first.release])))
+        first.server.damage(next.databaseURL)
         first.server.damage(next.changesetURLs[0])
         #expect(await first.places.update().reason == .checksum)
         #expect(try first.places.get(ID.namedCamp)?.name == "Wattle Flat Camp")
-        first.server.repair(next.changesetURLs[0])
 
         let whole = try first.server.publish(TestRelease(Edits(n: 3, places: release2Places())))
         let full = whole.files[whole.databaseURL]!
@@ -183,6 +183,141 @@ private let manifest = manifestURL.absoluteString
         // A download that stopped short is tried again.
         first.server.serve(whole.databaseURL, full)
         #expect(await first.places.update().status == .updated)
+    }
+
+    @Test func downloadsTheWholeDatabaseWhenAChangesetIsDamaged() async throws {
+        for isGzip in [true, false] {
+            let first = try await Opened()
+            var next = try TestRelease(Edits(n: 2, places: release2Places(), from: [first.release]))
+            if !isGzip {
+                var entry = (next.manifest["changesets"] as! [JSONObject])[0]
+                entry["bytes"] = 5
+                entry["sha256"] = sha256(Data("plain".utf8))
+                next.manifest["changesets"] = [entry]
+                next.files[next.changesetURLs[0]] = Data("plain".utf8)
+            }
+            try first.server.publish(next)
+            if isGzip { first.server.damage(next.changesetURLs[0]) }
+            let result = await first.places.update()
+            #expect(result.status == .updated)
+            #expect(result.message?.contains("so the whole database was downloaded") == true)
+            #expect(first.server.requests == [manifest, next.changesetURLs[0], next.databaseURL])
+            #expect(try first.places.count() == 9)
+            #expect(try first.folder.files == first.folder.expected())
+        }
+    }
+
+    // MARK: A damaged copy
+
+    /// Release 1 with places enough to fill many pages, its stored copy damaged in the middle, where opening does not look.
+    private func damaged() async throws -> (folder: TemporaryFolder, server: Server, release: TestRelease, places: [JSONObject]) {
+        let places = try (0..<400).map { i in
+            var place = try fixturePlaces()[0]
+            place["id"] = "ocdb_01J0000000000000000000\(padded(i, 4))"
+            return place
+        }
+        let (folder, server) = (try TemporaryFolder(), Server())
+        let release = try server.publish(TestRelease(Edits(places: places)))
+        do { _ = try await launch(folder, server) }
+        let file = folder.url.appendingPathComponent(try folder.named())
+        var bytes = try Data(contentsOf: file)
+        let middle = bytes.count / 2 / 4096 * 4096
+        bytes.replaceSubrange(middle..<middle + 80 * 1024, with: Data(count: 80 * 1024))
+        try bytes.write(to: file)
+        server.forgetRequests()
+        return (folder, server, release, places)
+    }
+
+    @Test func downloadsAgainACopyAReadFoundDamaged() async throws {
+        let (folder, server, release, _) = try await damaged()
+        let (places, _) = try await launch(folder, server)
+        #expect(throws: PlacesError.self) { try places.all() }
+        #expect(await places.update() == UpdateResult(.updated, dataVersion: dataVersion(1), stored: true))
+        #expect(server.requests == [manifest, release.databaseURL])
+        #expect(try places.all().count == 400)
+        #expect(await places.update().status == .upToDate)
+        #expect(try folder.files == folder.expected())
+    }
+
+    @Test func aLaunchAfterACopyWasFoundDamagedReplacesIt() async throws {
+        let (folder, server, release, _) = try await damaged()
+        do {
+            let (places, _) = try await launch(folder, server)
+            #expect(throws: PlacesError.self) { try places.search("camp") }
+            try await eventually { folder.files.contains("damaged.txt") }
+        }
+        // With no signal, from the same release in the app.
+        server.setOffline(true)
+        do {
+            let (places, _) = try await launch(folder, server, bundled: release.bundled())
+            #expect(places.info.source == .bundled)
+            #expect(try places.all().count == 400)
+        }
+
+        // Else by a check, though the last was under an hour ago.
+        let second = try await self.damaged()
+        do {
+            let (places, _) = try await launch(second.folder, second.server)
+            #expect(throws: PlacesError.self) { try places.all() }
+            try await eventually { second.folder.files.contains("damaged.txt") }
+        }
+        let (places, _) = try await launch(second.folder, second.server, checks: true)
+        try await eventually { places.lastUpdate != nil }
+        #expect(places.lastUpdate?.status == .updated)
+        #expect(try places.all().count == 400)
+        #expect(!second.folder.files.contains("damaged.txt"))
+    }
+
+    @Test func neverCarriesDamageNoReadHasFoundIntoTheNextRelease() async throws {
+        let (folder, server, release, records) = try await damaged()
+        let next = try server.publish(TestRelease(Edits(n: 2, places: records, from: [release])))
+        let (places, _) = try await launch(folder, server)
+        let result = await places.update()
+        #expect(result.status == .updated)
+        #expect(server.requests == [manifest, next.changesetURLs[0], next.databaseURL])
+        #expect(try places.all().count == 400)
+    }
+
+    // MARK: A full disk
+
+    /// Fails downloads of data files as a system with no room does.
+    private struct NoRoom: ReleaseDownloader {
+        let server: Server
+        let error: any Error
+        func data(from url: URL) async throws -> Data { try await server.data(from: url) }
+        func download(from url: URL, to file: URL) async throws { throw error }
+    }
+
+    @Test func aDownloadWithNoRoomIsAStorageFailure() async throws {
+        let first = try await Opened()
+        try first.server.publish(TestRelease(Edits(n: 2)))
+        let full = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
+        for error in [CocoaError(.fileWriteOutOfSpace), full, NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotWriteToFile, userInfo: [NSUnderlyingErrorKey: full])] as [any Error] {
+            let places = try await Places.open(folder: first.folder.url, checksForUpdates: false, manifestURL: manifestURL, downloader: NoRoom(server: first.server, error: error))
+            #expect(await places.update().reason == .storage)
+        }
+        let places = try await Places.open(folder: first.folder.url, checksForUpdates: false, manifestURL: manifestURL, downloader: NoRoom(server: first.server, error: URLError(.timedOut)))
+        #expect(await places.update().reason == .network)
+    }
+
+    @Test func waitsADayAfterRunningOutOfRoom() async throws {
+        let first = try await Opened()
+        first.store.failsUnpack = true
+        try first.server.publish(TestRelease(Edits(n: 2)))
+        #expect(await first.places.update().reason == .storage)
+        let checked = first.folder.url.appendingPathComponent("last-check.json")
+        #expect(try object(Data(contentsOf: checked))["full"] as? Bool == true)
+        let now = Date().timeIntervalSince1970 * 1000
+        for (hours, checks) in [(23.0, false), (25.0, true)] {
+            try Data(#"{"checked_at":\#(now - hours * 3_600_000),"full":true}"#.utf8).write(to: checked)
+            first.server.forgetRequests()
+            let (places, _) = try await launch(first.folder, first.server, checks: true)
+            if checks { try await eventually { places.lastUpdate?.status == .updated } } else {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                #expect(first.server.requests.isEmpty)
+            }
+        }
+        #expect(try object(Data(contentsOf: checked))["full"] == nil)
     }
 
     @Test func answersAFileThatChecksOutButIsNotGzip() async throws {

@@ -13,8 +13,8 @@ class FileStore: @unchecked Sendable {
     let folder: URL
     /// Bytes read or written at a time, so a database is never held whole in memory.
     private static let chunk = 1 << 20
-    /// The most a file may unpack to when the manifest does not say: over ten times a release's database.
-    private static let largest = 2 << 30
+    /// The most a file may unpack to, whatever the manifest says: over six times a release's database.
+    private static let largest = 1 << 30
 
     /// Makes the folder if it is not there. It is left out of device backups, as its files can be downloaded again.
     init(folder: URL) throws {
@@ -57,9 +57,12 @@ class FileStore: @unchecked Sendable {
     /// Opens a database for reading.
     func open(_ name: String) throws -> SQLiteConnection { try SQLiteConnection(path: url(name).path, readOnly: true) }
 
-    /// Applies changesets in order to a database, on a connection of its own.
+    /// Applies changesets in order to a database, on a connection of its own, and checks the whole file, as one
+    /// damaged where no change was made would otherwise be copied from release to release.
     func apply(_ changesets: [String], to name: String) throws {
         try Changeset.apply(changesets.map(url), to: SQLiteConnection(path: url(name).path, readOnly: false))
+        let found = try open(name).rows("PRAGMA quick_check(1)") { $0.text(0) }.first ?? nil
+        guard found == "ok" else { throw Damaged(description: "the open database is damaged") }
     }
 
     /// The size in bytes and the SHA-256, as lower case hex, of a file.
@@ -88,11 +91,11 @@ class FileStore: @unchecked Sendable {
 
     func gunzip(_ from: URL, to name: String) throws { try Self.gunzip(from, to: url(name)) }
 
-    /// A gzip file that does not unpack, as against one there is no room to unpack.
+    /// A gzip file that does not unpack, as against one there is no room to unpack, or a database whose pages do not hold together.
     struct Damaged: Error, CustomStringConvertible { let description: String }
 
     /// Unpacks a gzip file, a piece at a time. Stops once it is larger than
-    /// `limit`, the size the manifest gives, so a file cannot fill the disk.
+    /// `limit`, the size the manifest gives, or than 1 GB, so a file cannot fill the disk.
     static func gunzip(_ from: URL, to target: URL, limit: Int? = nil) throws {
         let input = try FileHandle(forReadingFrom: from)
         defer { try? input.close() }
@@ -106,7 +109,7 @@ class FileStore: @unchecked Sendable {
         defer { inflateEnd(&stream) }
         var buffer = [UInt8](repeating: 0, count: chunk)
         var ended = false
-        var left = limit ?? largest
+        var left = min(limit ?? largest, largest)
         while var data = try next(of: input) {
             let packed = data.count
             try data.withUnsafeMutableBytes { source in
