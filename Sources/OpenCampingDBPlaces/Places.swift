@@ -181,8 +181,7 @@ public final class Places: Sendable {
     /// The open release and the app's own data over it.
     private func open() throws -> (OpenRelease, Laid) {
         let release = current
-        let own = updater.own.value
-        return (release, try read(release) { try release.laid(own) })
+        return (release, try read(release) { try release.laid { updater.own.value } })
     }
 
     /// The databases to read: the release's, on `connection`, and the app's own.

@@ -381,7 +381,7 @@ actor Updater {
     /// Lays the app's own data over a release nobody reads yet. One that cannot be read says so to the first who reads it.
     private func lay(over release: OpenRelease?) async {
         guard let release, !own.value.isEmpty else { return }
-        await offload { [own] in _ = try? release.laid(own.value) }
+        await offload { [own] in _ = try? release.laid { own.value } }
     }
 
     /// Swaps in the release that waits, and answers whether one did. The one it takes over from goes with its last reader.

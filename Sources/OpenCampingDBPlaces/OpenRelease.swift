@@ -42,9 +42,11 @@ final class OpenRelease: Sendable {
         }
     }
 
-    /// The app's own data over this release, laid the first time it is asked for. A second caller waits for the first.
-    func laid(_ own: CheckedOwn) throws -> Laid {
+    /// The app's own data over this release, laid the first time it is asked for. A second caller waits for the first, and
+    /// only then asks `newest` for what to lay.
+    func laid(_ newest: () -> CheckedOwn) throws -> Laid {
         try laid.withLock { laid in
+            let own = newest()
             if let laid, laid.own === own { return laid }
             let new = try Laid(own, over: connection)
             laid = new
