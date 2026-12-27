@@ -73,7 +73,7 @@ struct SearchIndex: Sendable {
     /// a name that starts with the text, a name with every word, a Label with
     /// every word, then the rest. Within each, the nearest to `point` comes
     /// first, or without one, by the words of the name.
-    func search(_ text: String, near point: Location?, kinds: Set<Kind>?, groups: Set<PlaceGroup>?) -> [Found] {
+    func search(_ text: String, near point: Location? = nil, bounds: Bounds? = nil, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil) -> [Found] {
         var folded: [UInt8] = []
         Self.fold(text, into: &folded)
         let wanted = Array(Set(folded.split(separator: UInt8(ascii: " ")).map(Array.init)))
@@ -86,6 +86,7 @@ struct SearchIndex: Sendable {
             for entry in entries {
                 if let kinds, !kinds.contains(entry.kind) { continue }
                 if let groups, !groups.contains(entry.group) { continue }
+                if let bounds, !bounds.contains(lat: entry.lat, lon: entry.lon) { continue }
                 guard let rank = Self.rank(entry, wanted, folded, in: words) else { continue }
                 found.append((rank, point.map { Geometry.distanceKm($0.lat, $0.lon, entry.lat, entry.lon) }, entry))
             }

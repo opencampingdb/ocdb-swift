@@ -181,10 +181,11 @@ struct TestRelease {
             for place in places {
                 let location = place["location"] as! JSONObject
                 try session.run(
-                    "INSERT INTO places VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)",
+                    "INSERT INTO places VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
                     [
                         .text(place["id"] as! String), (place["name"] as? String).map(SQLValue.text) ?? .null, .text(place["kind"] as! String), .text(place["group"] as! String),
                         .real((location["lat"] as! NSNumber).doubleValue), .real((location["lon"] as! NSNumber).doubleValue), .text(place["status"] as! String),
+                        (place["state"] as? String).map(SQLValue.text) ?? .null, (place["standing"] as? String).map(SQLValue.text) ?? .null,
                         .text(place["updated"] as! String), .text(Array(try JSONSerialization.data(withJSONObject: place, options: .sortedKeys))),
                     ])
             }
