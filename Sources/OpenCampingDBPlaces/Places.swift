@@ -146,16 +146,18 @@ public final class Places: Sendable {
     ///   - radiusKm: How far to look, in kilometres.
     ///   - kinds: Only these kinds. Nil means every kind.
     ///   - groups: Only these groups, such as `.overnight` for places to stay. Nil means every group.
+    ///   - where: Only places that pass these filters, such as `Where(cost: .free)`. Nil means no filters.
     ///   - limit: The most places to return.
     ///   - includeClosed: Whether to include places whose `status` is `.closed`.
     /// - Returns: The places found. One whose record cannot be read, which no release should hold, is left out. `get` throws for it.
     /// - Throws: `PlacesError.invalidArgument` when a number is out of range.
-    public func near(latitude: Double, longitude: Double, radiusKm: Double = 25, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 50, includeClosed: Bool = false) throws -> [NearbyPlace] {
+    public func near(latitude: Double, longitude: Double, radiusKm: Double = 25, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, where filters: Where? = nil, limit: Int = 50, includeClosed: Bool = false) throws -> [NearbyPlace] {
         guard (-90...90).contains(latitude), (-180...180).contains(longitude) else {
             throw PlacesError.invalidArgument("near: latitude must be between -90 and 90 and longitude between -180 and 180")
         }
         guard radiusKm >= 0, radiusKm.isFinite else { throw PlacesError.invalidArgument("near: radiusKm must be a number 0 or more") }
         guard limit >= 0 else { throw PlacesError.invalidArgument("near: limit must be 0 or more") }
+        let filter = try Filter("near", where: filters, includeClosed: includeClosed)
         if limit == 0 || kinds?.isEmpty == true || groups?.isEmpty == true { return [] }
 
         let release = current
@@ -164,14 +166,9 @@ public final class Places: Sendable {
             let distance = Geometry.distanceKm(latitude, longitude, location.lat, location.lon)
             if distance <= radiusKm { found[id] = distance }
         }
-        // Sorted on distances and ids alone, so only the records of the places returned are read.
-        var near: [NearbyPlace] = []
-        for (id, distance) in found.sorted(by: { ($0.value, $0.key) < ($1.value, $1.key) }) {
-            if near.count == limit { break }
-            guard let place = try readable(id, in: release), includeClosed || place.status != .closed else { continue }
-            near.append(NearbyPlace(place: place, distanceKm: distance))
-        }
-        return near
+        // Sorted on distances and ids alone, so few records are read beyond those of the places returned.
+        let sorted = found.sorted { ($0.value, $0.key) < ($1.value, $1.key) }
+        return try readable(sorted, by: "id", { $0.key }, limit, filter, in: release).map { NearbyPlace(place: $1, distanceKm: $0.value) }
     }
 
     /// Places within a distance of a route, in the order a traveller passes them.
@@ -185,11 +182,12 @@ public final class Places: Sendable {
     ///   - fromKm: Look only at the route from this far along it, such as how far the traveller has come.
     ///   - kinds: Only these kinds. Nil means every kind.
     ///   - groups: Only these groups, such as `.overnight` for places to stay. Nil means every group.
+    ///   - where: Only places that pass these filters, such as `Where(cost: .free)`. Nil means no filters.
     ///   - limit: The most places to return, the first along the route.
     ///   - includeClosed: Whether to include places whose `status` is `.closed`.
     /// - Returns: The places found, each once, where the route comes nearest to it. One whose record cannot be read, which no release should hold, is left out.
     /// - Throws: `PlacesError.invalidArgument` when the route has no points or a number is out of range.
-    public func along(_ route: [Location], withinKm: Double = 5, fromKm: Double = 0, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 100, includeClosed: Bool = false) throws -> [RoutePlace] {
+    public func along(_ route: [Location], withinKm: Double = 5, fromKm: Double = 0, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, where filters: Where? = nil, limit: Int = 100, includeClosed: Bool = false) throws -> [RoutePlace] {
         guard !route.isEmpty else { throw PlacesError.invalidArgument("along: route must have at least one point") }
         guard route.allSatisfy({ (-90...90).contains($0.lat) && (-180...180).contains($0.lon) }) else {
             throw PlacesError.invalidArgument("along: each point's lat must be between -90 and 90 and lon between -180 and 180")
@@ -197,6 +195,7 @@ public final class Places: Sendable {
         guard withinKm >= 0, withinKm.isFinite else { throw PlacesError.invalidArgument("along: withinKm must be a number 0 or more") }
         guard fromKm >= 0, fromKm.isFinite else { throw PlacesError.invalidArgument("along: fromKm must be a number 0 or more") }
         guard limit >= 0 else { throw PlacesError.invalidArgument("along: limit must be 0 or more") }
+        let filter = try Filter("along", where: filters, includeClosed: includeClosed)
         if limit == 0 || kinds?.isEmpty == true || groups?.isEmpty == true { return [] }
 
         let release = current
@@ -208,13 +207,8 @@ public final class Places: Sendable {
                 if nearest.distanceKm <= withinKm, found[id].map({ Route.isNearer(nearest, than: $0) }) ?? true { found[id] = nearest }
             }
         }
-        var places: [RoutePlace] = []
-        for (id, nearest) in found.sorted(by: { ($0.value.alongKm, $0.value.distanceKm, $0.key) < ($1.value.alongKm, $1.value.distanceKm, $1.key) }) {
-            if places.count == limit { break }
-            guard let place = try readable(id, in: release), includeClosed || place.status != .closed else { continue }
-            places.append(RoutePlace(place: place, distanceKm: nearest.distanceKm, alongKm: nearest.alongKm))
-        }
-        return places
+        let sorted = found.sorted { ($0.value.alongKm, $0.value.distanceKm, $0.key) < ($1.value.alongKm, $1.value.distanceKm, $1.key) }
+        return try readable(sorted, by: "id", { $0.key }, limit, filter, in: release).map { RoutePlace(place: $1, distanceKm: $0.value.distanceKm, alongKm: $0.value.alongKm) }
     }
 
     /// Places by name, best match first.
@@ -233,33 +227,97 @@ public final class Places: Sendable {
     /// - Parameters:
     ///   - text: What the person typed. With no letters or digits in it, nothing is found.
     ///   - near: Of matches as good as each other, the nearest to this point comes first. Nil sorts them by name.
+    ///   - bounds: Only places in this box, such as the map on screen. Nil means places anywhere.
     ///   - kinds: Only these kinds. Nil means every kind.
     ///   - groups: Only these groups. Nil means every group.
+    ///   - where: Only places that pass these filters, such as `Where(cost: .free)`. Nil means no filters.
     ///   - limit: The most places to return.
     ///   - includeClosed: Whether to include places whose `status` is `.closed`.
     /// - Throws: `PlacesError.invalidArgument` when a number is out of range.
-    public func search(_ text: String, near: Location? = nil, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 20, includeClosed: Bool = false) throws -> [FoundPlace] {
+    public func search(_ text: String, near: Location? = nil, bounds: Bounds? = nil, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, where filters: Where? = nil, limit: Int = 20, includeClosed: Bool = false) throws -> [FoundPlace] {
         if let near { guard (-90...90).contains(near.lat), (-180...180).contains(near.lon) else {
             throw PlacesError.invalidArgument("search: lat must be between -90 and 90 and lon between -180 and 180")
         } }
         guard limit >= 0 else { throw PlacesError.invalidArgument("search: limit must be 0 or more") }
+        let filter = try Filter("search", bounds: bounds, where: filters, includeClosed: includeClosed)
         if limit == 0 || kinds?.isEmpty == true || groups?.isEmpty == true { return [] }
 
         let release = current
-        var places: [FoundPlace] = []
-        for found in try read(release, { try release.searchIndex() }).search(text, near: near, kinds: kinds, groups: groups) {
-            if places.count == limit { break }
-            let record = try read(release) { try release.connection.rows("SELECT record FROM places WHERE rowid = ?", [.integer(found.row)]) { $0.data(0) } }.first ?? nil
-            guard let place = record.flatMap({ try? Place(record: $0) }), includeClosed || place.status != .closed else { continue }
-            places.append(FoundPlace(place: place, distanceKm: found.distanceKm))
+        let found = try read(release) { try release.searchIndex() }.search(text, near: near, bounds: bounds, kinds: kinds, groups: groups)
+        return try readable(found, by: "rowid", { String($0.row) }, limit, filter, in: release).map { FoundPlace(place: $1, distanceKm: $0.distanceKm) }
+    }
+
+    /// How many places a search matches, and how many more its filters hide.
+    ///
+    /// The parameters are as for `search`, and it is as slow the first time.
+    public func countSearch(_ text: String, bounds: Bounds? = nil, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, where filters: Where? = nil, includeClosed: Bool = false) throws -> SearchCounts {
+        let filter = try Filter("countSearch", kinds: kinds, groups: groups, where: filters, includeClosed: includeClosed)
+        let everything = try Filter("countSearch", includeClosed: includeClosed)
+        try bounds?.check("countSearch")
+        let release = current
+        let rows = try read(release) { try release.searchIndex() }.search(text, bounds: bounds).map { String($0.row) }
+        if rows.isEmpty { return SearchCounts(total: 0, hidden: 0) }
+        let matched = "rowid IN (SELECT value FROM json_each(?)) AND "
+        let list = SQLValue.text("[\(rows.joined(separator: ","))]")
+        let total = try howMany(matched + filter.sql, [list] + filter.values, in: release)
+        return SearchCounts(total: total, hidden: try howMany(matched + everything.sql, [list] + everything.values, in: release) - total)
+    }
+
+    // MARK: Maps and counts
+
+    /// Every place the filters let through, in brief and by id, for a map or a list.
+    ///
+    /// Without `bounds` it covers the whole release, up to 100,000 places, which takes a second or more on a phone. So call it off the main thread.
+    ///
+    /// - Parameters:
+    ///   - bounds: Only places in this box. Nil means places anywhere.
+    ///   - kinds: Only these kinds. Nil means every kind.
+    ///   - groups: Only these groups, such as `.overnight` for places to stay. Nil means every group.
+    ///   - where: Only places that pass these filters, such as `Where(cost: .free)`. Nil means no filters.
+    ///   - includeClosed: Whether to include places whose `status` is `.closed`.
+    /// - Throws: `PlacesError.invalidArgument` when a number is out of range.
+    public func list(bounds: Bounds? = nil, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, where filters: Where? = nil, includeClosed: Bool = false) throws -> [PlaceSummary] {
+        let filter = try Filter("list", bounds: bounds, kinds: kinds, groups: groups, where: filters, includeClosed: includeClosed)
+        let release = current
+        return try read(release) { try release.connection.rows(PlaceSummary.query(filter), filter.values) { PlaceSummary(row: $0) } }.compactMap { $0 }
+    }
+
+    /// How many places the filters let through, by kind and by their answers to `facts`, and how many more only do not say.
+    ///
+    /// The other parameters are as for `list`. Call it off the main thread, as it reads the record of each place it counts when it is given `facts` or filters.
+    public func counts(
+        of facts: Set<YesNoFact> = [], bounds: Bounds? = nil, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, where filters: Where? = nil, includeClosed: Bool = false
+    ) throws -> PlaceCounts {
+        let filter = try Filter("counts", bounds: bounds, kinds: kinds, groups: groups, where: filters, includeClosed: includeClosed)
+        try SQL.check(facts, "counts: facts")
+        let facts = facts.sorted { $0.rawValue < $1.rawValue }
+        let columns = facts.flatMap { fact in ["true", "false"].map { ", sum(\(SQL.ifJSON("\(SQL.type(fact.rawValue)) IS '\($0)'")))" } }.joined()
+        let release = current
+        var byKind: [Kind: Int] = [:]
+        var answers = [(yes: Int, no: Int)](repeating: (0, 0), count: facts.count)
+        _ = try read(release) {
+            try release.connection.rows("SELECT kind, count(*)\(columns) FROM places WHERE \(filter.sql) GROUP BY kind", filter.values) { row in
+                byKind[Kind(rawValue: row.text(0) ?? "")] = row.integer(1) ?? 0
+                for i in facts.indices {
+                    answers[i].yes += row.integer(Int32(2 + 2 * i)) ?? 0
+                    answers[i].no += row.integer(Int32(3 + 2 * i)) ?? 0
+                }
+            }
         }
-        return places
+        let total = byKind.values.reduce(0, +)
+        var unknown = 0
+        if var filters, filters.leavesOutUnknown {
+            filters.includeUnknown = Set(Where.UnknownFilter.allCases)
+            let lenient = try Filter("counts", bounds: bounds, kinds: kinds, groups: groups, where: filters, includeClosed: includeClosed)
+            unknown = try howMany(lenient.sql, lenient.values, in: release) - total
+        }
+        let byFact = zip(facts, answers).map { ($0, PlaceCounts.Answers(yes: $1.yes, no: $1.no, unknown: total - $1.yes - $1.no)) }
+        return PlaceCounts(total: total, unknown: unknown, byKind: byKind, byFact: Dictionary(uniqueKeysWithValues: byFact))
     }
 
     /// How many places the release holds.
     public func count() throws -> Int {
-        let release = current
-        return try read(release) { try release.connection.rows("SELECT count(*) FROM places") { $0.integer(0) ?? 0 } }.first ?? 0
+        try howMany("1", [], in: current)
     }
 
     /// Every place, by id.
@@ -323,9 +381,36 @@ public final class Places: Sendable {
         try data(id, in: release).map(Place.init(record:))
     }
 
-    /// The place, or nil when its record is not one that can be read. An error of the database itself still throws.
-    private func readable(_ id: String, in release: OpenRelease) throws -> Place? {
-        (try row(id, in: release) ?? nil).flatMap { try? Place(record: $0) }
+    /// How many places a condition holds for.
+    private func howMany(_ condition: String, _ values: [SQLValue], in release: OpenRelease) throws -> Int {
+        try read(release) { try release.connection.rows("SELECT count(*) FROM places WHERE \(condition)", values) { $0.integer(0) ?? 0 } }.first ?? 0
+    }
+
+    /// The first `limit` of the places found that pass the filter, each found by its `column`, `id` or `rowid`. One whose
+    /// record cannot be read is passed over. An error of the database itself still throws.
+    private func readable<Found>(
+        _ found: [Found], by column: String, _ key: (Found) -> String, _ limit: Int, _ filter: Filter, in release: OpenRelease
+    ) throws -> [(Found, Place)] {
+        let sql = "SELECT CAST(\(column) AS TEXT), record FROM places WHERE \(column) IN (SELECT value FROM json_each(?)) AND \(filter.sql)"
+        var places: [(Found, Place)] = []
+        var at = 0
+        var size = min(limit, 1000)
+        while at < found.count, places.count < limit {
+            let some = found[at..<min(at + size, found.count)]
+            let keys = some.map(key)
+            let list = column == "rowid" ? "[\(keys.joined(separator: ","))]" : SQL.json(keys)
+            let rows = try read(release) { try release.connection.rows(sql, [.text(list)] + filter.values) { ($0.text(0) ?? "", $0.data(1)) } }
+            let records = Dictionary(rows, uniquingKeysWith: { first, _ in first })
+            for (one, key) in zip(some, keys) {
+                if places.count == limit { break }
+                guard let record = records[key] ?? nil, let place = try? Place(record: record) else { continue }
+                places.append((one, place))
+            }
+            at += size
+            // More at a time where few pass, so a filter that leaves out most places takes few queries.
+            size = min(size * 2, 1000)
+        }
+        return places
     }
 
     /// A place's row, nil when there is none, holding its record, nil when that is not text.

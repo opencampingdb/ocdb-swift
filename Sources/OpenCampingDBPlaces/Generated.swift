@@ -227,6 +227,68 @@ public struct PlaceLabel: Hashable, Sendable, Decodable {
     }
 }
 
+/// The name of a yes or no fact, to filter by or count.
+public struct YesNoFact: OpenValue {
+    public static let power = Self(rawValue: "power")
+    public static let tents = Self(rawValue: "tents")
+    public static let toilets = Self(rawValue: "toilets")
+    public static let showers = Self(rawValue: "showers")
+    public static let drinkingWater = Self(rawValue: "drinking_water")
+    public static let dumpStation = Self(rawValue: "dump_station")
+    public static let wheelchair = Self(rawValue: "wheelchair")
+    public static let generators = Self(rawValue: "generators")
+    public static let motorhomes = Self(rawValue: "motorhomes")
+    public static let camperTrailers = Self(rawValue: "camper_trailers")
+    public static let motorbikes = Self(rawValue: "motorbikes")
+    public static let bigRigs = Self(rawValue: "big_rigs")
+    public static let nonDrinkingWater = Self(rawValue: "non_drinking_water")
+    public static let laundry = Self(rawValue: "laundry")
+    public static let kitchen = Self(rawValue: "kitchen")
+    public static let bbq = Self(rawValue: "bbq")
+    public static let driveThrough = Self(rawValue: "drive_through")
+    public static let ensuiteSites = Self(rawValue: "ensuite_sites")
+    public static let bins = Self(rawValue: "bins")
+    public static let picnicTables = Self(rawValue: "picnic_tables")
+    public static let campfires = Self(rawValue: "campfires")
+    public static let cabins = Self(rawValue: "cabins")
+    public static let pub = Self(rawValue: "pub")
+    public static let swimming = Self(rawValue: "swimming")
+    public static let fishing = Self(rawValue: "fishing")
+    public static let walkingTracks = Self(rawValue: "walking_tracks")
+    public static let scenery = Self(rawValue: "scenery")
+    public static let wildlife = Self(rawValue: "wildlife")
+    public static let playground = Self(rawValue: "playground")
+    public static let gamesRoom = Self(rawValue: "games_room")
+    public static let shade = Self(rawValue: "shade")
+    public static let cyclingTracks = Self(rawValue: "cycling_tracks")
+    public static let offroadTracks = Self(rawValue: "offroad_tracks")
+    public static let boatRampNearby = Self(rawValue: "boat_ramp_nearby")
+    public static let nearRoad = Self(rawValue: "near_road")
+    public static let telstraSignal = Self(rawValue: "telstra_signal")
+    public static let mobileSignal = Self(rawValue: "mobile_signal")
+    public static let wifi = Self(rawValue: "wifi")
+    public static let tvReception = Self(rawValue: "tv_reception")
+    public static let petSitting = Self(rawValue: "pet_sitting")
+    public static let fuel = Self(rawValue: "fuel")
+    public static let lpg = Self(rawValue: "lpg")
+    public static let air = Self(rawValue: "air")
+    public static let hotWater = Self(rawValue: "hot_water")
+    public static let carWash = Self(rawValue: "car_wash")
+    public static let vehicleStorage = Self(rawValue: "vehicle_storage")
+    public static let selfContainedOnly = Self(rawValue: "self_contained_only")
+    public static let crocodiles = Self(rawValue: "crocodiles")
+    public static let sharks = Self(rawValue: "sharks")
+    public static let marineStingers = Self(rawValue: "marine_stingers")
+    public static let seasonalClosure = Self(rawValue: "seasonal_closure")
+    public static let dangerousWhenWet = Self(rawValue: "dangerous_when_wet")
+    public static let over50s = Self(rawValue: "over_50s")
+    public static let nudist = Self(rawValue: "nudist")
+    public static let bookingRequired = Self(rawValue: "booking_required")
+
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+}
+
 /// The facts of a place. Every fact is optional: a missing fact means not known, never no and never safe.
 public struct Facts: Hashable, Sendable, Decodable {
     /// true when there is a charge, false when free, donation when payment is by donation (OSM fee=donation).

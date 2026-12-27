@@ -31,10 +31,18 @@ public struct DisplayName: Hashable, Sendable {
 
 extension Place {
     /// The place's name, else its Label, else its kind's label.
-    public var displayName: DisplayName {
-        if let name, !name.isBlank { return DisplayName(text: name, source: .name) }
-        if let label, !label.text.isBlank { return DisplayName(text: label.text, source: .label) }
-        return DisplayName(text: kind.label, source: .kind)
+    public var displayName: DisplayName { DisplayName(name: name, label: label, kind: kind) }
+}
+
+extension DisplayName {
+    init(name: String?, label: PlaceLabel?, kind: Kind) {
+        if let name, !name.isBlank {
+            self.init(text: name, source: .name)
+        } else if let label, !label.text.isBlank {
+            self.init(text: label.text, source: .label)
+        } else {
+            self.init(text: kind.label, source: .kind)
+        }
     }
 }
 

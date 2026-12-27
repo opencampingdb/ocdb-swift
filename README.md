@@ -112,16 +112,19 @@ It throws `OpenError`, with a `reason`, when there is no copy and none could be,
 
 | | |
 | --- | --- |
-| `near(latitude:longitude:radiusKm:kinds:groups:limit:includeClosed:)` | Places within `radiusKm` (25) of a point, nearest first, at most `limit` (50). |
-| `along(_:withinKm:fromKm:kinds:groups:limit:includeClosed:)` | Places within `withinKm` (5) of a route, in the order a traveller passes them, at most `limit` (100). Give it the detailed line your routing service answers, as `Location`s. `distanceKm` is a straight line to the route, and `alongKm` how far along it. With `fromKm`, it looks only at the route from that far along, such as from where the traveller is. |
-| `search(_:near:kinds:groups:limit:includeClosed:)` | Places by name, best match first, at most `limit` (20). See [Search by name](#search-by-name). |
+| `near(latitude:longitude:radiusKm:kinds:groups:where:limit:includeClosed:)` | Places within `radiusKm` (25) of a point, nearest first, at most `limit` (50). |
+| `along(_:withinKm:fromKm:kinds:groups:where:limit:includeClosed:)` | Places within `withinKm` (5) of a route, in the order a traveller passes them, at most `limit` (100). Give it the detailed line your routing service answers, as `Location`s. `distanceKm` is a straight line to the route, and `alongKm` how far along it. With `fromKm`, it looks only at the route from that far along, such as from where the traveller is. |
+| `search(_:near:bounds:kinds:groups:where:limit:includeClosed:)` | Places by name, best match first, at most `limit` (20). See [Search by name](#search-by-name). |
+| `countSearch(_:bounds:kinds:groups:where:includeClosed:)` | How many places a search matches, and how many more `kinds`, `groups` and `where` hide. |
+| `list(bounds:kinds:groups:where:includeClosed:)` | Every place in a box, or the whole release, in brief for a map or a list. See [Maps and counts](#maps-and-counts). |
+| `counts(of:bounds:kinds:groups:where:includeClosed:)` | How many places there are, by kind and by fact, and how many more only do not say. See [Maps and counts](#maps-and-counts). |
 | `get(_:)` | The place with this id. A merged id leads to the place it was merged into. Nil when the id was removed. |
 | `resolveID(_:)` | The id a stored id points at now, or nil when it was removed. Use it to move a saved favourite or note. |
-| `count()`, `all()` | How many places there are, and every one. `all()` is slow and takes a lot of memory: use `near` and `get`. Like `near`, it leaves out a place whose record cannot be read, which no release should hold. |
+| `count()`, `all()` | How many places the release holds, closed ones too, and every one. `all()` is slow and takes a lot of memory: use `near` and `get`. Like `near`, it leaves out a place whose record cannot be read, which no release should hold. |
 | `info`, `dataVersion`, `attribution` | The open release. |
 | `update()`, `lastUpdate` | See [Updates](#updates). |
 
-`near`, `along` and `search` leave out places whose `status` is `.closed`. Pass `includeClosed: true` to have them too, for example to let someone report that one has opened again. `get(_:)` always answers them, so a saved favourite that has closed still opens: check its `status`. Places that are `.reportedClosed` or `.temporarilyClosed` are never left out: show a warning with them. Before 0.1.0-beta.3 the three calls answered closed places as well.
+`near`, `along`, `search`, `countSearch`, `list` and `counts` leave out places whose `status` is `.closed`. Pass `includeClosed: true` to have them too, for example to let someone report that one has opened again. `get(_:)` always answers them, so a saved favourite that has closed still opens: check its `status`. Places that are `.reportedClosed` or `.temporarilyClosed` are never left out: show a warning with them. Before 0.1.0-beta.3 `near`, `along` and `search` answered closed places as well.
 
 The calls that read places are synchronous and may be made from any thread. They throw `PlacesError`.
 
@@ -134,6 +137,51 @@ let found = try places.search("lake epp", near: Location(lat: -36.9, lon: 144.6)
 Every word typed must start a word of the place's name, Label, kind, suburb, nearest town or state, in any order, so "dump point broome" finds the dump points there. Capitals, accents and punctuation do not matter, "Mt" finds "Mount", and "BIG4" finds "Big 4". A match on the whole name comes first, then a name that starts with the text, a name with every word in it, a Label, and the rest. With `near`, the nearest of matches as good as each other comes first.
 
 The first search of a release reads the words of every place, which takes a second or so, so call it off the main thread. Searches made meanwhile wait for it, each holding its thread. To have it done before anyone types, call `search("")` once in the background after opening and after each update. Later ones take milliseconds.
+
+### Filters
+
+```swift
+let stops = try places.near(
+    latitude: -33.87, longitude: 151.21, radiusKm: 100, groups: [.overnight],
+    where: Where(cost: .free, dogs: .allowed, vehicle: .caravan, roads: .twoWheelDrive)
+)
+```
+
+`where` narrows `near`, `along`, `search`, `countSearch`, `list` and `counts`. Every filter given must hold. Many places do not say everything, and a missing fact means not known, never no. So each filter has a rule for a place that does not say:
+
+| Filter | Lets through | A place that does not say |
+| --- | --- | --- |
+| `cost: .free` or `.paid` | `.free` takes in payment by donation. | Left out |
+| `dogs: .allowed` or `.notAllowed` | `.allowed` is yes, on a lead, or seasonal when `month` (1 to 12, default this month) is in the place's months. | Left out, as is a seasonal place whose months are not known |
+| `has: [.toilets, .showers]` | Places that say yes to every fact named. | Left out |
+| `hasNot: [.crocodiles]` | Leaves out places that say yes to any fact named. | Kept |
+| `vehicle: .tent`, `.camperTrailer`, `.caravan`, `.motorhome` or `.bigRig` | Leaves out places that say they do not take it. One that says nothing about a camper trailer, motorhome or big rig is read by what it says about caravans. | Kept |
+| `roads: .twoWheelDrive` | Leaves out places that say they need an AWD or 4WD and, with `vehicle` other than a tent, those that take only off-road caravans. | Kept |
+| `minNights: 2` | Leaves out places whose stay limit is shorter than this many nights. A limit of 12 to 24 hours is one night. | Kept |
+| `nearWater: .init(.beach, withinM: 500)` | Places measured to be that near a `.beach` (bays too), `.water` (a named river, creek or lake), a `.boatRamp`, or `.any` of these or swimming. | Left out |
+| `states: ["NSW", "ACT"]` | Places in these states and territories. | Left out |
+| `ids`, `notIDs` | Only, or all but, the places with these ids, such as a person's own list. Pass saved ids through `resolveID` first, so a place that has since been merged is found under its new id. | |
+| `confirmedOnly: true` | Leaves out places a traveller added, or another source lists, that nobody has found there yet. | Kept |
+
+- `includeUnknown: [.cost, .dogs, .has]` names the filters, of `cost`, `dogs` and `has`, that also let in places that do not say. Show then which of them do not.
+- **A place that passes may only not say.** `hasNot`, `vehicle`, `roads` and `minNights` leave out what is known not to fit, no more. Never show a place as suitable or safe because it passed them.
+- `cost`, `dogs`, `has`, `hasNot`, `vehicle`, `roads`, `minNights` and `nearWater` narrow places to stay (the `.overnight` group) only. Other places, such as dump points, pass them. Pass `groups: [.overnight]` to leave those out.
+- `withinM` may be up to 5,000, or 300 for `.water`: the release measures no further. It measures bays and lakes only to 300 m and rivers to 200 m, so past that `.any` and `.beach` find only more beaches and boat ramps.
+- A value that makes no sense throws `PlacesError.invalidArgument`.
+
+### Maps and counts
+
+```swift
+let filters = Where(cost: .free)
+let pins = try places.list(bounds: Bounds(south: -34.2, west: 150.5, north: -33.4, east: 151.4), groups: [.overnight], where: filters)
+let counts = try places.counts(of: [.toilets, .showers], groups: [.overnight], where: filters)
+```
+
+- `list` gives a `PlaceSummary` for each place, by id: what a map or list shows, and its own `displayName`. Read the rest with `get(_:)` when a person opens the place. Without `bounds` it covers the whole release, and there is no limit.
+- Show what a brief place says of itself: `standing` `.shown` is a place nobody has found there yet, `status` may be `.reportedClosed` or `.temporarilyClosed`, and `entry` may be `.permit` or `.private`.
+- `Bounds` is in degrees. When `west` is more than `east`, the box crosses longitude 180.
+- `counts` gives `total`, as many as `list`; `unknown`, how many more there would be with every filter in `includeUnknown`; `byKind`; and `byFact`, with how many places say yes, say no and do not say for each fact asked about.
+- Call them off the main thread: over the whole release they take a second or more on a phone.
 
 ### `Place`
 
