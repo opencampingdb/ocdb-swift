@@ -239,11 +239,20 @@ private let manifest = manifestURL.absoluteString
         #expect(try folder.files == folder.expected())
     }
 
-    @Test func swapsInAtOnceWhatReplacesADamagedCopyThoughUpdatesAreHeld() async throws {
+    @Test func swapsInTheReleaseThatWaitsOnceTheOpenOneIsFoundDamaged() async throws {
         let (folder, server, _, many) = try await damaged()
         let (places, _) = try await launch(folder, server, holds: true)
         try server.publish(TestRelease(Edits(n: 2, places: many)))
         #expect(await places.update().status == .ready)
+        #expect(throws: PlacesError.self) { try places.all() }
+        #expect(await places.update() == UpdateResult(.updated, dataVersion: dataVersion(2), stored: true))
+        #expect(try places.all().count == 400)
+        #expect(await places.update().status == .upToDate)
+    }
+
+    @Test func swapsInTheReplacementOfADamagedCopyAtOnceThoughUpdatesAreHeld() async throws {
+        let (folder, server, _, many) = try await damaged()
+        let (places, _) = try await launch(folder, server, holds: true)
         #expect(throws: PlacesError.self) { try places.all() }
         try server.publish(TestRelease(Edits(n: 3, places: many)))
         #expect(await places.update() == UpdateResult(.updated, dataVersion: dataVersion(3), stored: true))

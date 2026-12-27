@@ -273,7 +273,9 @@ actor Updater {
     /// Fetches the manifest and, when it names a newer release, moves to it: by
     /// changesets when there is a path, else by the whole database.
     private func run(_ knownDataVersion: String? = nil) async -> UpdateResult {
-        let result: UpdateResult
+        // A sound copy is here already, so the app need not wait for another to have one it can read.
+        let isMended = copies.value.read?.isDamaged == true && swapIn()
+        var result: UpdateResult
         do {
             hasFetchedManifest = false
             hasRunOutOfRoom = false
@@ -296,6 +298,7 @@ actor Updater {
         if result.stored == true { unopened = nil }
         // One that was stopped or could not fetch the manifest is not noted, or an app that lets go of its
         // Places early, or was opened with no signal, would not check again for an hour.
+        if isMended, result.status == .upToDate { result = answer(.updated, stored: !isUnstored) }
         if hasFetchedManifest, !Task.isCancelled, let data = try? JSONEncoder().encode(Checked(checked_at: (Date().timeIntervalSince1970 * 1000).rounded(), full: hasRunOutOfRoom || isUnstored ? true : nil)) {
             // Without it the next opening checks again, which is harmless.
             try? store.write(data, to: Key.checked)
