@@ -17,7 +17,7 @@ import Testing
                 text, near: near,
                 kinds: (one["kinds"] as? [String]).map { Set($0.map(Kind.init(rawValue:))) },
                 groups: (one["groups"] as? [String]).map { Set($0.map(PlaceGroup.init(rawValue:))) },
-                limit: one["limit"] as? Int ?? 20)
+                limit: one["limit"] as? Int ?? 20, includeClosed: one["includeClosed"] as? Bool ?? false)
             #expect(found.map(\.place.id) == one["ids"] as? [String], "\(text)")
             #expect(found.allSatisfy { ($0.distanceKm == nil) == (near == nil) })
         }

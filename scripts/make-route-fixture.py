@@ -64,13 +64,16 @@ for name,r in routes.items():
         i=random.randrange(max(1,len(r)-1)); q=slerp(r[i],r[min(i+1,len(r)-1)],random.random()); pts.append(near(q,14))
     pts.append(r[0]); pts.append(r[-1])
 pts=list(dict.fromkeys(pts))
+# A search leaves out the closed ones unless asked for them.
+statuses=['open','closed','open','open','temporarily_closed','open','reported_closed']
 kinds=[('campground','overnight'),('rest_area','utility'),('dump_point','utility')]
-places=[{"id":"ocdb_01J00000000000000000000%03d"%(200+i),"name":None,"kind":kinds[i%3][0],"group":kinds[i%3][1],"location":{"lat":p[0],"lon":p[1]},"status":"open","updated":"2026-12-01T00:00:00Z","osm":None,"rating":None,"facts":{},"fact_sources":{},"fact_dates":{}} for i,p in enumerate(pts)]
+places=[{"id":"ocdb_01J00000000000000000000%03d"%(200+i),"name":None,"kind":kinds[i%3][0],"group":kinds[i%3][1],"location":{"lat":p[0],"lon":p[1]},"status":statuses[i%7],"updated":"2026-12-01T00:00:00Z","osm":None,"rating":None,"facts":{},"fact_sources":{},"fact_dates":{}} for i,p in enumerate(pts)]
 cases=[]
-def case(name,within=None,start=None,kinds=None,groups=None,limit=None):
+def case(name,within=None,start=None,kinds=None,groups=None,limit=None,closed=None):
     r=routes[name]; w=5 if within is None else within; out=[]
     if start: r=rest(r,start)
     for p in places if r else []:
+        if p['status']=='closed' and not closed: continue
         d,a=nearest(r,(p['location']['lat'],p['location']['lon']))
         if abs(d-w)<1e-3 and w: raise SystemExit('too near the edge')
         a+=start or 0
@@ -78,13 +81,14 @@ def case(name,within=None,start=None,kinds=None,groups=None,limit=None):
         out.append((round(a,3),round(d,3),p['id']))
     out.sort()
     c={"route":name}
-    for k,v in (("withinKm",within),("fromKm",start),("kinds",kinds),("groups",groups),("limit",limit)):
+    for k,v in (("withinKm",within),("fromKm",start),("kinds",kinds),("groups",groups),("limit",limit),("includeClosed",closed)):
         if v is not None:c[k]=v
     c["found"]=[{"id":i,"distanceKm":d,"alongKm":a} for a,d,i in out[:100 if limit is None else limit]]
     cases.append(c)
 for n in routes:
     case(n); case(n,12)
 case('winding',0); case('winding',12,100); case('winding',12,100,None,None,3); case('winding, there and back',12,300); case('a loop',12,60); case('long legs',12,900); case('one point',12,1); case('winding',12,100000); case('winding',12,None,['campground']); case('winding',12,None,None,['utility']); case('winding',12,None,[]); case('winding',12,None,None,[]); case('winding',12,None,None,None,0); case('long legs',300); case('one point',25000)
+case('winding',12,closed=False); case('winding',12,closed=True); case('winding',12,100,limit=4,closed=True); case('one point',25000,closed=True)
 print([len(c['found']) for c in cases])
 def dump(o): return json.dumps(o,separators=(',',':'))
 with open(sys.argv[1],'w') as f:
