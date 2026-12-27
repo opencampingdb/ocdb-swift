@@ -97,7 +97,7 @@ By default a newer release takes the open one's place as soon as it is checked a
 if places.swapIn() { showPlacesAgain() }
 ```
 
-A check that gets a newer release then answers `.ready`, and every read goes on answering from the open one until `swapIn()`. That answers `false` when none waits, and no check or `onUpdate` follows it. One newer still takes the place of the one that waits. The next launch opens the newest, swapped in or not, and the first download of all opens at once. When a read has found the open copy damaged, the next check swaps in the release that waits, or the one it downloads, at once and answers `.updated`. If that check then fails, for example with no signal, its `dataVersion` still names the release that is open now. While one waits, a second database of about 150 MB is on disk.
+A check that gets a newer release then answers `.ready`, and every read goes on answering from the open one until `swapIn()`. That answers `false` when none waits, and no check or `onUpdate` follows it. One newer still takes the place of the one that waits. The next launch opens the newest, swapped in or not, and the first download of all opens at once. When a read has found the open copy damaged, the next check swaps in the release that waits, or the one it downloads, at once and answers `.updated`. It answers `.ready` when it swapped one in and then found a newer one, which now waits. Whatever it answers, also when it then fails, its `dataVersion` names the release that is open now. While one waits, a second database of about 150 MB is on disk.
 
 ## Attribution
 
