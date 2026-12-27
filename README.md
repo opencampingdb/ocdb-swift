@@ -89,6 +89,8 @@ Calls made while a check runs share it. Cancelling the calling task stops the ch
 
 Every screen that shows Open Camping DB data, including a map, a list or a place page, must show the attribution line where people can see it without looking for it. `places.attribution` gives the open release's line and `Attribution.links` the pages it should link to. The data is under the ODbL 1.0. See [Attribution](https://github.com/opencampingdb/data/blob/main/docs/connecting/attribution.md) and [Licences](https://github.com/opencampingdb/data/blob/main/docs/connecting/licence.md).
 
+Where space is tight, such as a map corner or a bar fixed below a list, a phone app may show `© OpenStreetMap contributors, Open Camping DB` instead, if tapping it opens a credits screen in the app with the full line and what [A short line in phone apps](https://github.com/opencampingdb/data/blob/main/docs/connecting/attribution.md#a-short-line-in-phone-apps) lists. A place page, a website and anything that can't be tapped show the full line.
+
 ## API
 
 ### `Places.open(...)`

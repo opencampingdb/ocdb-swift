@@ -61,7 +61,8 @@ struct PlaceScreen: View {
     }
 }
 
-/// The line every screen that shows the data must show.
+/// The line every screen that shows the data must show. In a phone app, a map or a list may show a shorter line where
+/// space is tight, if tapping it opens a credits screen: see Attribution in the package's README.
 struct AttributionLine: View {
     @EnvironmentObject private var model: Model
 

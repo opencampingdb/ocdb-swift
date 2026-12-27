@@ -1,6 +1,7 @@
 import Foundation
 
-/// The attribution every screen that shows Open Camping DB data must show.
+/// The attribution every screen that shows Open Camping DB data must show. A phone app may show a shorter line where
+/// space is tight: see Attribution in the README.
 public enum Attribution {
     /// The line to show. Prefer `Places.attribution`, which is the open release's own.
     public static let text = "© OpenStreetMap contributors, Open Camping DB. Addresses: G-NAF and suburb boundaries © Geoscape Australia"
