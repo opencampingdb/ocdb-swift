@@ -139,6 +139,7 @@ struct Edits {
     var dataVersion: String?
     var generated: String?
     var places: [JSONObject]?
+    var merged: [JSONObject]?
     /// Earlier releases to make changesets from.
     var from: [TestRelease] = []
     var daily: [TestRelease] = []
@@ -174,7 +175,7 @@ struct TestRelease {
             .text(manifest["licence"] as! String), .text(manifest["attribution"] as! String),
         ]
         let places = try edits.places ?? fixturePlaces()
-        let merged = try ndjson("merged.ndjson")
+        let merged = try edits.merged ?? ndjson("merged.ndjson")
         try makeDatabase(database, schema) { session in
             try session.run("BEGIN")
             try session.run("INSERT INTO release VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)", row)
@@ -377,14 +378,14 @@ final class FaultyStore: FileStore, @unchecked Sendable {
 
 /// Opens the folder as a new launch of an app would.
 func launch(
-    _ folder: TemporaryFolder, _ server: Server, bundled: BundledRelease? = nil, checks: Bool = false, layouts: [Int] = [3],
+    _ folder: TemporaryFolder, _ server: Server, bundled: BundledRelease? = nil, checks: Bool = false, layouts: [Int] = [3], holds: Bool = false, own: OwnData = OwnData(),
     rewrite: (@Sendable (URL) -> URL)? = nil, onUpdate: (@Sendable (UpdateResult) -> Void)? = nil, faults: (FaultyStore) -> Void = { _ in }
 ) async throws -> (places: Places, store: FaultyStore) {
     let store = try FaultyStore(folder: folder.url)
     store.temporary = folder
     faults(store)
-    let settings = Updater.Settings(bundled: bundled, manifestURL: manifestURL, rewriteURL: rewrite, downloader: server, onUpdate: onUpdate, layouts: layouts)
-    return (try await Places.open(store: store, settings: settings, checksForUpdates: checks), store)
+    let settings = Updater.Settings(bundled: bundled, manifestURL: manifestURL, rewriteURL: rewrite, downloader: server, onUpdate: onUpdate, layouts: layouts, holdsUpdates: holds)
+    return (try await Places.open(store: store, settings: settings, checksForUpdates: checks, own: own), store)
 }
 
 /// A folder and server with release 1 downloaded and open.
@@ -395,10 +396,10 @@ struct Opened {
     let places: Places
     let store: FaultyStore
 
-    init(_ edits: Edits = Edits(), faults: (FaultyStore) -> Void = { _ in }) async throws {
+    init(_ edits: Edits = Edits(), holds: Bool = false, faults: (FaultyStore) -> Void = { _ in }) async throws {
         folder = try TemporaryFolder()
         release = try server.publish(TestRelease(edits))
-        (places, store) = try await launch(folder, server, faults: faults)
+        (places, store) = try await launch(folder, server, holds: holds, faults: faults)
         server.forgetRequests()
     }
 }

@@ -23,6 +23,25 @@ struct SearchIndex: Sendable {
     struct Found {
         let row: Int64
         let distanceKm: Double?
+        /// Whether it is in the second index searched.
+        let isOver: Bool
+    }
+
+    /// A second index to search with this one.
+    struct Over {
+        let index: SearchIndex?
+        /// The rows of this one to leave out.
+        let without: Set<Int64>
+        /// The id of a row of the first or, given true, the second index. Asked for only to order places whose words are all the same.
+        let id: (Int64, Bool) -> String
+    }
+
+    /// A place all the words lead to.
+    private struct Match {
+        let rank: Int
+        let distance: Double?
+        let entry: Entry
+        let isOver: Bool
     }
 
     private var words: [UInt8] = []
@@ -73,33 +92,49 @@ struct SearchIndex: Sendable {
     /// a name that starts with the text, a name with every word, a Label with
     /// every word, then the rest. Within each, the nearest to `point` comes
     /// first, or without one, by the words of the name.
-    func search(_ text: String, near point: Location? = nil, bounds: Bounds? = nil, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil) -> [Found] {
+    func search(_ text: String, near point: Location? = nil, bounds: Bounds? = nil, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, over: Over? = nil) -> [Found] {
         var folded: [UInt8] = []
         Self.fold(text, into: &folded)
         let wanted = Array(Set(folded.split(separator: UInt8(ascii: " ")).map(Array.init)))
         if wanted.isEmpty { return [] }
-        let kinds = kinds.map { Set($0.compactMap { self.kinds[$0.rawValue] }) }
-        let groups = groups.map { Set($0.compactMap { self.groups[$0.rawValue] }) }
+        func matches(in index: SearchIndex, isOver: Bool) -> [Match] {
+            index.matches(wanted, folded, near: point, bounds: bounds, kinds: kinds, groups: groups, without: isOver ? [] : over?.without ?? [], isOver: isOver)
+        }
+        var found = matches(in: self, isOver: false)
+        if let second = over?.index { found += matches(in: second, isOver: true) }
 
-        var found: [(rank: Int, distance: Double?, entry: Entry)] = []
-        words.withUnsafeBufferPointer { words in
-            for entry in entries {
-                if let kinds, !kinds.contains(entry.kind) { continue }
-                if let groups, !groups.contains(entry.group) { continue }
-                if let bounds, !bounds.contains(lat: entry.lat, lon: entry.lon) { continue }
-                guard let rank = Self.rank(entry, wanted, folded, in: words) else { continue }
-                found.append((rank, point.map { Geometry.distanceKm($0.lat, $0.lon, entry.lat, entry.lon) }, entry))
-            }
-            found.sort { a, b in
-                if a.rank != b.rank { return a.rank < b.rank }
-                if let near = a.distance, let far = b.distance, near != far { return near < far }
-                let (first, second) = (words[a.entry.name..<a.entry.end], words[b.entry.name..<b.entry.end])
-                // Entries are in the order of their ids, so an updated copy answers as a fresh one does.
-                if first.elementsEqual(second) { return a.entry.name < b.entry.name }
-                return first.lexicographicallyPrecedes(second)
+        words.withUnsafeBufferPointer { first in
+            (over?.index?.words ?? []).withUnsafeBufferPointer { second in
+                found.sort { a, b in
+                    if a.rank != b.rank { return a.rank < b.rank }
+                    if let near = a.distance, let far = b.distance, near != far { return near < far }
+                    let one = (a.isOver ? second : first)[a.entry.name..<a.entry.end]
+                    let other = (b.isOver ? second : first)[b.entry.name..<b.entry.end]
+                    if !one.elementsEqual(other) { return one.lexicographicallyPrecedes(other) }
+                    // Entries are in the order of their ids, so an updated copy answers as a fresh one does.
+                    guard let over, a.isOver != b.isOver else { return a.entry.name < b.entry.name }
+                    return Laid.isBefore(over.id(a.entry.row, a.isOver), over.id(b.entry.row, b.isOver))
+                }
             }
         }
-        return found.map { Found(row: $0.entry.row, distanceKm: $0.distance) }
+        return found.map { Found(row: $0.entry.row, distanceKm: $0.distance, isOver: $0.isOver) }
+    }
+
+    /// Every place of this index all the words lead to, in no order.
+    private func matches(
+        _ wanted: [[UInt8]], _ folded: [UInt8], near point: Location?, bounds: Bounds?, kinds: Set<Kind>?, groups: Set<PlaceGroup>?, without: Set<Int64>, isOver: Bool
+    ) -> [Match] {
+        let kinds = kinds.map { Set($0.compactMap { self.kinds[$0.rawValue] }) }
+        let groups = groups.map { Set($0.compactMap { self.groups[$0.rawValue] }) }
+        return words.withUnsafeBufferPointer { words in
+            entries.compactMap { entry in
+                if let kinds, !kinds.contains(entry.kind) { return nil }
+                if let groups, !groups.contains(entry.group) { return nil }
+                if let bounds, !bounds.contains(lat: entry.lat, lon: entry.lon) { return nil }
+                guard let rank = Self.rank(entry, wanted, folded, in: words), !without.contains(entry.row) else { return nil }
+                return Match(rank: rank, distance: point.map { Geometry.distanceKm($0.lat, $0.lon, entry.lat, entry.lon) }, entry: entry, isOver: isOver)
+            }
+        }
     }
 
     private static func rank(_ entry: Entry, _ wanted: [[UInt8]], _ text: [UInt8], in words: UnsafeBufferPointer<UInt8>) -> Int? {

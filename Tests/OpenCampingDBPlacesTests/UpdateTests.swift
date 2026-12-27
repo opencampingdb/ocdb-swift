@@ -643,7 +643,7 @@ private let manifest = manifestURL.absoluteString
         #expect(await updater.update().stored == true)
         store.failsPointerRead = false
         // What a query under way holds: its file goes only after it.
-        let reader = try #require(updater.current.value)
+        let reader = try #require(updater.copies.value.read)
         try first.server.publish(TestRelease(Edits(n: 3)))
         #expect(await updater.update().stored == true)
         #expect(store.exists(reader.file))

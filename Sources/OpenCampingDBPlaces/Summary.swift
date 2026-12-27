@@ -57,13 +57,13 @@ extension PlaceLabel {
 }
 
 extension PlaceSummary {
-    /// A query for the places a filter lets through, for `init(row:)`.
-    static func query(_ filter: Filter) -> String {
+    /// A query for the places a condition holds for, for `init(row:)`.
+    static func query(_ condition: String) -> String {
         // The offset keeps SQLite from checking each record again for each part that is read from it.
         """
         SELECT id, name, kind, "group", lat, lon, status, standing, json_extract(json, '$.label.text'), json_extract(json, '$.label.from'),
                json_extract(json, '$.facts.entry'), json_extract(json, '$.fact_sources.status')
-        FROM (SELECT *, CASE WHEN \(SQL.isJSON) THEN record END AS json FROM places WHERE \(filter.sql) LIMIT -1 OFFSET 0) ORDER BY id
+        FROM (SELECT *, CASE WHEN \(SQL.isJSON) THEN record END AS json FROM places WHERE \(condition) LIMIT -1 OFFSET 0) ORDER BY id
         """
     }
 

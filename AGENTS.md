@@ -13,7 +13,7 @@ swift test
 
 On Linux, install `libsqlite3-dev` and `zlib1g-dev` first. CI also runs the tests on macOS and an iPhone simulator, and builds the example app in `Examples/Nearby`, which is checked by hand on a device or simulator.
 
-Tests build releases from the fixture in `Tests/OpenCampingDBPlacesTests/Fixtures` and serve them from a fake downloader (`Helpers.swift`). Test what a Connecting app sees where you can. `changeset.bin` was made by SQLite's own session extension: `node scripts/make-changeset-fixture.mjs` writes it again. `search.json`, `along.json` and `where.json` hold the cases of the searches by name and along a route and of the filters, the same in the JavaScript and Kotlin packages. `scripts/make-route-fixture.py` finds the second's answers by brute force, not as the packages do.
+Tests build releases from the fixture in `Tests/OpenCampingDBPlacesTests/Fixtures` and serve them from a fake downloader (`Helpers.swift`). Test what a Connecting app sees where you can. `changeset.bin` was made by SQLite's own session extension: `node scripts/make-changeset-fixture.mjs` writes it again. `search.json`, `along.json`, `where.json` and `own.json` hold the cases of the searches by name and along a route, of the filters and of an app's own data, the same in the JavaScript and Kotlin packages. `scripts/make-route-fixture.py` finds the second's answers by brute force, not as the packages do.
 
 The feedback tests replay `vectors.json`, what the JavaScript package answers to thousands of inputs and whole sessions of its clients. After a change to that package, write it again and look further than it does:
 
