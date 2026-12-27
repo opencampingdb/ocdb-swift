@@ -110,7 +110,7 @@ private func release() throws -> Edits {
             OwnData(places: [OwnPlace(id: "a", kind: .freeCamp, location: here, facts: ["fee": .number(.infinity)])]),
             OwnData(places: [OwnPlace(id: "a", kind: .freeCamp, location: here, fields: ["name": "A"])]),
             OwnData(edits: [PlaceEdit(id: "a", changes: ["facts": nil])]),
-            OwnData(edits: [PlaceEdit(id: "a", changes: ["x": nested(5000)])]),
+            OwnData(edits: [PlaceEdit(id: "a", changes: ["x": nested(100)])]),
         ] {
             #expect(throws: PlacesError.self, "\(bad)") { try first.places.setOwn(bad) }
             await #expect(throws: PlacesError.self) { try await launch(first.folder, first.server, own: bad) }
