@@ -169,6 +169,13 @@ private func whole(_ places: [JSONObject]) throws -> [JSONObject] {
         #expect(try opened.places.near(latitude: 0, longitude: 179, where: filters).map(\.place.id) == ["a"])
     }
 
+    @Test func countsPlacesOfDamagedKinds() async throws {
+        let opened = try await Opened(Edits(places: Self.records()))
+        let file = opened.folder.url.appendingPathComponent(try opened.folder.named())
+        try makeDatabase(file, ["UPDATE places SET kind = CAST(x'ff' AS TEXT) WHERE id = 'a'", "UPDATE places SET kind = CAST(x'fe' AS TEXT) WHERE id = 'b'"])
+        #expect(try opened.places.counts().total == 3)
+    }
+
     @Test func findsAFewPlacesAmongMany() async throws {
         let camp = try fixturePlaces()[0]
         let records = (0..<2500).map { i -> JSONObject in

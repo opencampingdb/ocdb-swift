@@ -166,7 +166,7 @@ struct Filter {
         }
         if let ids = filters.ids { add("id IN", Array(ids)) }
         if !filters.notIDs.isEmpty { add("id NOT IN", Array(filters.notIDs)) }
-        if let states = filters.states { add("state IN", Array(states)) }
+        if let states = filters.states { add("\(byPosition)state IN", Array(states)) }
         if filters.confirmedOnly { conditions.append("coalesce(standing, 'confirmed') = 'confirmed'") }
         // Last, as they are the ones that read the record.
         if !stays.isEmpty { conditions.append("(\"group\" <> 'overnight' OR \(SQL.ifJSON(stays.joined(separator: " AND "))))") }

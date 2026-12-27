@@ -279,7 +279,7 @@ public final class Places: Sendable {
     public func list(bounds: Bounds? = nil, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, where filters: Where? = nil, includeClosed: Bool = false) throws -> [PlaceSummary] {
         let filter = try Filter("list", bounds: bounds, kinds: kinds, groups: groups, where: filters, includeClosed: includeClosed)
         let release = current
-        return try read(release) { try release.connection.rows(PlaceSummary.query(filter), filter.values) { PlaceSummary(row: $0) } }.compactMap { $0 }
+        return try read(release) { try release.apart { try $0.rows(PlaceSummary.query(filter), filter.values) { PlaceSummary(row: $0) } } }.compactMap { $0 }
     }
 
     /// How many places the filters let through, by kind and by their answers to `facts`, and how many more only do not say.
@@ -291,26 +291,33 @@ public final class Places: Sendable {
         let filter = try Filter("counts", bounds: bounds, kinds: kinds, groups: groups, where: filters, includeClosed: includeClosed)
         try SQL.check(facts, "counts: facts")
         let facts = facts.sorted { $0.rawValue < $1.rawValue }
-        let columns = facts.flatMap { fact in ["true", "false"].map { ", sum(\(SQL.ifJSON("\(SQL.type(fact.rawValue)) IS '\($0)'")))" } }.joined()
+        let columns = facts.flatMap { fact in ["true", "false"].map { ", sum(\(SQL.type(fact.rawValue)) IS '\($0)')" } }.joined()
+        // The offset keeps SQLite from checking each record again for each fact.
+        let source = facts.isEmpty ? "places WHERE \(filter.sql)" : "(SELECT kind, CASE WHEN \(SQL.isJSON) THEN record END AS record FROM places WHERE \(filter.sql) LIMIT -1 OFFSET 0)"
+        var lenient: Filter?
+        if var filters, filters.leavesOutUnknown {
+            filters.includeUnknown = Set(Where.UnknownFilter.allCases)
+            lenient = try Filter("counts", bounds: bounds, kinds: kinds, groups: groups, where: filters, includeClosed: includeClosed)
+        }
         let release = current
         var byKind: [Kind: Int] = [:]
         var answers = [(yes: Int, no: Int)](repeating: (0, 0), count: facts.count)
-        _ = try read(release) {
-            try release.connection.rows("SELECT kind, count(*)\(columns) FROM places WHERE \(filter.sql) GROUP BY kind", filter.values) { row in
-                byKind[Kind(rawValue: row.text(0) ?? "")] = row.integer(1) ?? 0
-                for i in facts.indices {
-                    answers[i].yes += row.integer(Int32(2 + 2 * i)) ?? 0
-                    answers[i].no += row.integer(Int32(3 + 2 * i)) ?? 0
+        var unknown = 0
+        try read(release) {
+            try release.apart { connection in
+                _ = try connection.rows("SELECT kind, count(*)\(columns) FROM \(source) GROUP BY kind", filter.values) { row in
+                    // Two damaged kinds can read as the same text.
+                    byKind[Kind(rawValue: row.text(0) ?? ""), default: 0] += row.integer(1) ?? 0
+                    for i in facts.indices {
+                        answers[i].yes += row.integer(Int32(2 + 2 * i)) ?? 0
+                        answers[i].no += row.integer(Int32(3 + 2 * i)) ?? 0
+                    }
                 }
+                if let lenient { unknown = try Self.howMany(lenient.sql, lenient.values, on: connection) }
             }
         }
         let total = byKind.values.reduce(0, +)
-        var unknown = 0
-        if var filters, filters.leavesOutUnknown {
-            filters.includeUnknown = Set(Where.UnknownFilter.allCases)
-            let lenient = try Filter("counts", bounds: bounds, kinds: kinds, groups: groups, where: filters, includeClosed: includeClosed)
-            unknown = try howMany(lenient.sql, lenient.values, in: release) - total
-        }
+        if lenient != nil { unknown -= total }
         let byFact = zip(facts, answers).map { ($0, PlaceCounts.Answers(yes: $1.yes, no: $1.no, unknown: total - $1.yes - $1.no)) }
         return PlaceCounts(total: total, unknown: unknown, byKind: byKind, byFact: Dictionary(uniqueKeysWithValues: byFact))
     }
@@ -383,7 +390,11 @@ public final class Places: Sendable {
 
     /// How many places a condition holds for.
     private func howMany(_ condition: String, _ values: [SQLValue], in release: OpenRelease) throws -> Int {
-        try read(release) { try release.connection.rows("SELECT count(*) FROM places WHERE \(condition)", values) { $0.integer(0) ?? 0 } }.first ?? 0
+        try read(release) { try Self.howMany(condition, values, on: release.connection) }
+    }
+
+    private static func howMany(_ condition: String, _ values: [SQLValue], on connection: SQLiteConnection) throws -> Int {
+        try connection.rows("SELECT count(*) FROM places WHERE \(condition)", values) { $0.integer(0) ?? 0 }.first ?? 0
     }
 
     /// The first `limit` of the places found that pass the filter, each found by its `column`, `id` or `rowid`. One whose

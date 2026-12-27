@@ -143,7 +143,7 @@ The first search of a release reads the words of every place, which takes a seco
 ```swift
 let stops = try places.near(
     latitude: -33.87, longitude: 151.21, radiusKm: 100, groups: [.overnight],
-    where: Where(cost: .free, dogs: .allowed, vehicle: .caravan, roads: .twoWheelDrive)
+    where: Where(cost: .free, has: [.toilets], vehicle: .caravan, roads: .twoWheelDrive)
 )
 ```
 

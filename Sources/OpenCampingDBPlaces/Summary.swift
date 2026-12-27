@@ -63,7 +63,7 @@ extension PlaceSummary {
         """
         SELECT id, name, kind, "group", lat, lon, status, standing, json_extract(json, '$.label.text'), json_extract(json, '$.label.from'),
                json_extract(json, '$.facts.entry'), json_extract(json, '$.fact_sources.status')
-        FROM (SELECT *, CASE WHEN \(SQL.isJSON) THEN record END AS json FROM places WHERE \(filter.sql) ORDER BY id LIMIT -1 OFFSET 0)
+        FROM (SELECT *, CASE WHEN \(SQL.isJSON) THEN record END AS json FROM places WHERE \(filter.sql) LIMIT -1 OFFSET 0) ORDER BY id
         """
     }
 
