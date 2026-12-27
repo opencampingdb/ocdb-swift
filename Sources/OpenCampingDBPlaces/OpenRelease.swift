@@ -43,7 +43,8 @@ final class OpenRelease: Sendable {
 
     /// Runs a long read on a connection of its own, so other reads need not wait for it.
     func apart<T>(_ read: (SQLiteConnection) throws -> T) throws -> T {
-        try read(store.open(file))
+        // The file goes with the last user of the release.
+        try withExtendedLifetime(self) { try read(store.open(file)) }
     }
 
     /// Marks the file to be removed once nothing reads it.

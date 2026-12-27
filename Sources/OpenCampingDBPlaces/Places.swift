@@ -291,9 +291,12 @@ public final class Places: Sendable {
         let filter = try Filter("counts", bounds: bounds, kinds: kinds, groups: groups, where: filters, includeClosed: includeClosed)
         try SQL.check(facts, "counts: facts")
         let facts = facts.sorted { $0.rawValue < $1.rawValue }
-        let columns = facts.flatMap { fact in ["true", "false"].map { ", sum(\(SQL.type(fact.rawValue)) IS '\($0)')" } }.joined()
-        // The offset keeps SQLite from checking each record again for each fact.
-        let source = facts.isEmpty ? "places WHERE \(filter.sql)" : "(SELECT kind, CASE WHEN \(SQL.isJSON) THEN record END AS record FROM places WHERE \(filter.sql) LIMIT -1 OFFSET 0)"
+        let columns = facts.indices.map { ", sum(type\($0) IS 'true'), sum(type\($0) IS 'false')" }.joined()
+        let types = facts.enumerated().map { ", \(SQL.type($1.rawValue)) AS type\($0)" }.joined()
+        // The first offset keeps SQLite from checking each record again for each fact, and the second from sorting whole records by kind.
+        let source = facts.isEmpty ? "places WHERE \(filter.sql)" : """
+            (SELECT kind\(types) FROM (SELECT kind, CASE WHEN \(SQL.isJSON) THEN record END AS record FROM places WHERE \(filter.sql) LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0)
+            """
         var lenient: Filter?
         if var filters, filters.leavesOutUnknown {
             filters.includeUnknown = Set(Where.UnknownFilter.allCases)
