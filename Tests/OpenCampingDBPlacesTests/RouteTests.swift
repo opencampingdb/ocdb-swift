@@ -19,7 +19,7 @@ import Testing
                 routes[name]!, withinKm: number(one, "withinKm") ?? 5, fromKm: number(one, "fromKm") ?? 0,
                 kinds: (one["kinds"] as? [String]).map { Set($0.map(Kind.init(rawValue:))) },
                 groups: (one["groups"] as? [String]).map { Set($0.map(PlaceGroup.init(rawValue:))) },
-                limit: one["limit"] as? Int ?? 100)
+                limit: one["limit"] as? Int ?? 100, includeClosed: one["includeClosed"] as? Bool ?? false)
             let wanted = try #require(one["found"] as? [JSONObject])
             #expect(found.map(\.place.id) == wanted.map { $0["id"] as! String }, "\(name) \(one["withinKm"] ?? 5)")
             for (place, wanted) in zip(found, wanted) {

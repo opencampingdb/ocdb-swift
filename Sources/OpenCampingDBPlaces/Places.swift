@@ -147,9 +147,10 @@ public final class Places: Sendable {
     ///   - kinds: Only these kinds. Nil means every kind.
     ///   - groups: Only these groups, such as `.overnight` for places to stay. Nil means every group.
     ///   - limit: The most places to return.
+    ///   - includeClosed: Whether to include places whose `status` is `.closed`.
     /// - Returns: The places found. One whose record cannot be read, which no release should hold, is left out. `get` throws for it.
     /// - Throws: `PlacesError.invalidArgument` when a number is out of range.
-    public func near(latitude: Double, longitude: Double, radiusKm: Double = 25, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 50) throws -> [NearbyPlace] {
+    public func near(latitude: Double, longitude: Double, radiusKm: Double = 25, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 50, includeClosed: Bool = false) throws -> [NearbyPlace] {
         guard (-90...90).contains(latitude), (-180...180).contains(longitude) else {
             throw PlacesError.invalidArgument("near: latitude must be between -90 and 90 and longitude between -180 and 180")
         }
@@ -167,7 +168,7 @@ public final class Places: Sendable {
         var near: [NearbyPlace] = []
         for (id, distance) in found.sorted(by: { ($0.value, $0.key) < ($1.value, $1.key) }) {
             if near.count == limit { break }
-            guard let place = try readable(id, in: release) else { continue }
+            guard let place = try readable(id, in: release), includeClosed || place.status != .closed else { continue }
             near.append(NearbyPlace(place: place, distanceKm: distance))
         }
         return near
@@ -185,9 +186,10 @@ public final class Places: Sendable {
     ///   - kinds: Only these kinds. Nil means every kind.
     ///   - groups: Only these groups, such as `.overnight` for places to stay. Nil means every group.
     ///   - limit: The most places to return, the first along the route.
+    ///   - includeClosed: Whether to include places whose `status` is `.closed`.
     /// - Returns: The places found, each once, where the route comes nearest to it. One whose record cannot be read, which no release should hold, is left out.
     /// - Throws: `PlacesError.invalidArgument` when the route has no points or a number is out of range.
-    public func along(_ route: [Location], withinKm: Double = 5, fromKm: Double = 0, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 100) throws -> [RoutePlace] {
+    public func along(_ route: [Location], withinKm: Double = 5, fromKm: Double = 0, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 100, includeClosed: Bool = false) throws -> [RoutePlace] {
         guard !route.isEmpty else { throw PlacesError.invalidArgument("along: route must have at least one point") }
         guard route.allSatisfy({ (-90...90).contains($0.lat) && (-180...180).contains($0.lon) }) else {
             throw PlacesError.invalidArgument("along: each point's lat must be between -90 and 90 and lon between -180 and 180")
@@ -209,7 +211,7 @@ public final class Places: Sendable {
         var places: [RoutePlace] = []
         for (id, nearest) in found.sorted(by: { ($0.value.alongKm, $0.value.distanceKm, $0.key) < ($1.value.alongKm, $1.value.distanceKm, $1.key) }) {
             if places.count == limit { break }
-            guard let place = try readable(id, in: release) else { continue }
+            guard let place = try readable(id, in: release), includeClosed || place.status != .closed else { continue }
             places.append(RoutePlace(place: place, distanceKm: nearest.distanceKm, alongKm: nearest.alongKm))
         }
         return places
@@ -234,8 +236,9 @@ public final class Places: Sendable {
     ///   - kinds: Only these kinds. Nil means every kind.
     ///   - groups: Only these groups. Nil means every group.
     ///   - limit: The most places to return.
+    ///   - includeClosed: Whether to include places whose `status` is `.closed`.
     /// - Throws: `PlacesError.invalidArgument` when a number is out of range.
-    public func search(_ text: String, near: Location? = nil, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 20) throws -> [FoundPlace] {
+    public func search(_ text: String, near: Location? = nil, kinds: Set<Kind>? = nil, groups: Set<PlaceGroup>? = nil, limit: Int = 20, includeClosed: Bool = false) throws -> [FoundPlace] {
         if let near { guard (-90...90).contains(near.lat), (-180...180).contains(near.lon) else {
             throw PlacesError.invalidArgument("search: lat must be between -90 and 90 and lon between -180 and 180")
         } }
@@ -247,7 +250,7 @@ public final class Places: Sendable {
         for found in try read(release, { try release.searchIndex() }).search(text, near: near, kinds: kinds, groups: groups) {
             if places.count == limit { break }
             let record = try read(release) { try release.connection.rows("SELECT record FROM places WHERE rowid = ?", [.integer(found.row)]) { $0.data(0) } }.first ?? nil
-            guard let place = record.flatMap({ try? Place(record: $0) }) else { continue }
+            guard let place = record.flatMap({ try? Place(record: $0) }), includeClosed || place.status != .closed else { continue }
             places.append(FoundPlace(place: place, distanceKm: found.distanceKm))
         }
         return places

@@ -37,6 +37,25 @@ import Testing
         #expect(try places.near(latitude: -35, longitude: 149, radiusKm: 1e9).count == 8)
     }
 
+    @Test func leavesOutClosedPlacesUnlessAskedForThem() async throws {
+        let status = [ID.namedCamp: "closed", ID.labelled: "reported_closed", ID.toilet: "temporarily_closed"]
+        var records = try fixturePlaces()
+        for i in records.indices { if let status = status[records[i]["id"] as! String] { records[i]["status"] = status } }
+        let places = try await Opened(Edits(places: records)).places
+        let shown = [ID.labelled, ID.toilet, ID.unknownKind]
+        func near(limit: Int = 50, includeClosed: Bool) throws -> [String] {
+            try places.near(latitude: -35, longitude: 149, radiusKm: 5, limit: limit, includeClosed: includeClosed).map(\.place.id)
+        }
+        #expect(try places.near(latitude: -35, longitude: 149, radiusKm: 5).map(\.place.id) == shown)
+        #expect(try near(limit: 1, includeClosed: false) == [ID.labelled])
+        #expect(try near(includeClosed: true) == [ID.namedCamp] + shown)
+        #expect(try near(limit: 1, includeClosed: true) == [ID.namedCamp])
+        #expect(try places.get(ID.namedCamp)?.status == .closed)
+        #expect(try places.resolveID(ID.namedCamp) == ID.namedCamp)
+        #expect(try places.count() == 8)
+        #expect(try places.all().count == 8)
+    }
+
     @Test func leavesOutAPlaceWhoseRecordCannotBeRead() async throws {
         var records = try fixturePlaces()
         records[0]["facts"] = nil

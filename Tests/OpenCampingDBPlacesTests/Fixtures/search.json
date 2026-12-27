@@ -294,6 +294,74 @@
    "facts": {},
    "fact_sources": {},
    "fact_dates": {}
+  },
+  {
+   "id": "ocdb_01J00000000000000000000116",
+   "name": "Yarrol A Camp",
+   "kind": "free_camp",
+   "group": "overnight",
+   "location": {
+    "lat": -24.9,
+    "lon": 151.3
+   },
+   "status": "closed",
+   "updated": "2026-12-01T00:00:00Z",
+   "osm": null,
+   "rating": null,
+   "facts": {},
+   "fact_sources": {},
+   "fact_dates": {}
+  },
+  {
+   "id": "ocdb_01J00000000000000000000117",
+   "name": "Yarrol B Camp",
+   "kind": "free_camp",
+   "group": "overnight",
+   "location": {
+    "lat": -25.0,
+    "lon": 151.3
+   },
+   "status": "open",
+   "updated": "2026-12-01T00:00:00Z",
+   "osm": null,
+   "rating": null,
+   "facts": {},
+   "fact_sources": {},
+   "fact_dates": {}
+  },
+  {
+   "id": "ocdb_01J00000000000000000000118",
+   "name": "Yarrol C Camp",
+   "kind": "free_camp",
+   "group": "overnight",
+   "location": {
+    "lat": -25.099999999999998,
+    "lon": 151.3
+   },
+   "status": "temporarily_closed",
+   "updated": "2026-12-01T00:00:00Z",
+   "osm": null,
+   "rating": null,
+   "facts": {},
+   "fact_sources": {},
+   "fact_dates": {}
+  },
+  {
+   "id": "ocdb_01J00000000000000000000119",
+   "name": "Yarrol D Camp",
+   "kind": "free_camp",
+   "group": "overnight",
+   "location": {
+    "lat": -25.2,
+    "lon": 151.3
+   },
+   "status": "reported_closed",
+   "updated": "2026-12-01T00:00:00Z",
+   "osm": null,
+   "rating": null,
+   "facts": {},
+   "fact_sources": {},
+   "fact_dates": {}
   }
  ],
  "cases": [
@@ -573,6 +641,67 @@
    "text": "big4 zanthus holiday park",
    "ids": [
     "ocdb_01J00000000000000000000114"
+   ]
+  },
+  {
+   "text": "yarrol",
+   "ids": [
+    "ocdb_01J00000000000000000000117",
+    "ocdb_01J00000000000000000000118",
+    "ocdb_01J00000000000000000000119"
+   ]
+  },
+  {
+   "text": "yarrol",
+   "limit": 1,
+   "ids": [
+    "ocdb_01J00000000000000000000117"
+   ]
+  },
+  {
+   "text": "yarrol",
+   "includeClosed": false,
+   "near": {
+    "lat": -24.9,
+    "lon": 151.3
+   },
+   "limit": 2,
+   "ids": [
+    "ocdb_01J00000000000000000000117",
+    "ocdb_01J00000000000000000000118"
+   ]
+  },
+  {
+   "text": "yarrol",
+   "includeClosed": true,
+   "ids": [
+    "ocdb_01J00000000000000000000116",
+    "ocdb_01J00000000000000000000117",
+    "ocdb_01J00000000000000000000118",
+    "ocdb_01J00000000000000000000119"
+   ]
+  },
+  {
+   "text": "yarrol",
+   "includeClosed": true,
+   "near": {
+    "lat": -24.9,
+    "lon": 151.3
+   },
+   "limit": 1,
+   "ids": [
+    "ocdb_01J00000000000000000000116"
+   ]
+  },
+  {
+   "text": "yarrol a",
+   "ids": []
+  },
+  {
+   "text": "yarrol a",
+   "includeClosed": true,
+   "ids": [
+    "ocdb_01J00000000000000000000116"
    ]
   }
  ]
