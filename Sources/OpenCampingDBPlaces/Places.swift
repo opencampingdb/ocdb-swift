@@ -28,12 +28,8 @@ public final class Places: Sendable {
     static let checkIntervalWhenFull: TimeInterval = 24 * 60 * 60
 
     private let updater: Updater
-    private let own: Locked<CheckedOwn>
 
-    private init(updater: Updater, own: CheckedOwn) {
-        self.updater = updater
-        self.own = Locked(own)
-    }
+    private init(updater: Updater) { self.updater = updater }
 
     /// Stops a check nobody will hear the answer of.
     deinit { Task { [updater] in await updater.stop() } }
@@ -58,7 +54,7 @@ public final class Places: Sendable {
     ///   - downloadsWhenMissing: Whether to download the latest release when there is no copy at all. With
     ///     false, `open` throws an `OpenError` of `.noCopy` instead. With `checksForUpdates` false too, it makes no request.
     ///   - holdsUpdates: Whether a newer release that has been downloaded, checked and stored waits for `swapIn()`
-    ///     rather than being swapped in at once. The next launch opens the newer one either way. While one waits, a second
+    ///     rather than being swapped in at once, unless a read has found the open one damaged. The next launch opens the newer one either way. While one waits, a second
     ///     database of about 150 MB is on disk.
     ///   - own: The app's own places and edits, laid over the release from the start: see `setOwn`.
     ///   - manifestURL: The manifest to follow. Must be https.
@@ -96,13 +92,14 @@ public final class Places: Sendable {
     }
 
     static func open(store: FileStore, settings: Updater.Settings, checksForUpdates: Bool, downloadsWhenMissing: Bool = true, own: OwnData = OwnData()) async throws -> Places {
-        let own = try CheckedOwn(own)
+        var settings = settings
+        settings.own = try CheckedOwn(own)
         guard Downloads(containing: settings.manifestURL.absoluteString) != nil else {
             throw PlacesError.invalidArgument("manifestURL must be https, with no user name or relative parts")
         }
         let updater = Updater(store: store, settings: settings)
         try await updater.open(checksForUpdates: checksForUpdates, downloadsWhenMissing: downloadsWhenMissing)
-        return Places(updater: updater, own: own)
+        return Places(updater: updater)
     }
 
     private static func defaultFolder() throws -> URL {
@@ -140,7 +137,7 @@ public final class Places: Sendable {
     /// the calling task stops the run, unless another call, or the check `open` started, is also waiting for it.
     ///
     /// - Parameter knownDataVersion: The newest release the app has heard of, such as the recent list names. When it is
-    ///   the newest one here, open or waiting for `swapIn()`, no request is made.
+    ///   the newest one here, open or waiting for `swapIn()`, no request is made, unless a read has found that copy damaged.
     @discardableResult
     public func update(knownDataVersion: String? = nil) async -> UpdateResult { await updater.update(knownDataVersion: knownDataVersion) }
 
@@ -167,10 +164,11 @@ public final class Places: Sendable {
     ///     links: ["local_2": "ocdb_01J00000000000000000000008"]))
     /// ```
     ///
-    /// The first read after this lays the data, which takes a moment when there are thousands of edits.
+    /// The first read after this lays the data, and other reads wait for it. With thousands of edits that can take a
+    /// second or more on a phone, so make it off the main thread. `open` and updates lay it over a release before anything reads that.
     ///
     /// - Throws: `PlacesError.invalidArgument`, changing nothing, when something in it is not right.
-    public func setOwn(_ data: OwnData) throws { own.set(try CheckedOwn(data)) }
+    public func setOwn(_ data: OwnData) throws { updater.own.set(try CheckedOwn(data)) }
 
     /// The place as the release has it, without the app's own data, following merges and the app's links. Nil for a
     /// place of the app's own. For telling when the release has caught up with an edit.
@@ -183,7 +181,7 @@ public final class Places: Sendable {
     /// The open release and the app's own data over it.
     private func open() throws -> (OpenRelease, Laid) {
         let release = current
-        let own = own.value
+        let own = updater.own.value
         return (release, try read(release) { try release.laid(own) })
     }
 

@@ -15,6 +15,8 @@ actor Updater {
         var layouts = Places.supportedLayoutVersions
         /// Whether a newer release waits for `swapIn` rather than being swapped in at once.
         var holdsUpdates = false
+        /// The app's own data, laid over a release before it opens, so the first read of it need not wait for that.
+        var own = CheckedOwn.none
     }
 
     /// The releases that are open.
@@ -73,6 +75,7 @@ actor Updater {
     /// The open releases and the last result, which `Places` reads from any thread.
     nonisolated let copies = Locked(Copies())
     nonisolated let lastUpdate = Locked<UpdateResult?>(nil)
+    nonisolated let own: Locked<CheckedOwn>
 
     private let store: FileStore
     private let settings: Settings
@@ -97,6 +100,7 @@ actor Updater {
     init(store: FileStore, settings: Settings) {
         self.store = store
         self.settings = settings
+        own = Locked(settings.own)
     }
 
     // MARK: Opening
@@ -127,6 +131,7 @@ actor Updater {
                 bundleError = Self.describe(error)
             }
         }
+        await lay(over: opened.release)
         copies.set(Copies(read: opened.release))
         if opened.release == nil {
             // First, as what a stopped download left behind may be what fills the disk.
@@ -354,6 +359,7 @@ actor Updater {
         do {
             let release: OpenRelease
             if let next { release = next } else { release = try await downloadWhole(manifest, database, home, attempt) }
+            await lay(over: release)
             if Task.isCancelled {
                 release.removeWhenClosed()
                 throw Stop(reason: .network, message: "the update was stopped")
@@ -369,6 +375,12 @@ actor Updater {
         }
     }
 
+    /// Lays the app's own data over a release nobody reads yet. One that cannot be read says so to the first who reads it.
+    private func lay(over release: OpenRelease?) async {
+        guard let release, !own.value.isEmpty else { return }
+        await offload { [own] in _ = try? release.laid(own.value) }
+    }
+
     /// Swaps in the release that waits, and answers whether one did. The one it takes over from goes with its last reader.
     nonisolated func swapIn() -> Bool {
         copies.withLock { copies in
@@ -382,7 +394,8 @@ actor Updater {
     private func take(_ release: OpenRelease, _ applyError: String?) -> UpdateResult {
         let previous = copies.withLock { copies in
             let previous = copies.newest
-            if settings.holdsUpdates, copies.read != nil { copies.waiting = release } else { copies = Copies(read: release) }
+            // One found damaged gives way at once, as the app can read nothing from the damaged part of it.
+            if settings.holdsUpdates, let read = copies.read, !read.isDamaged { copies.waiting = release } else { copies = Copies(read: release) }
             return previous
         }
         var storageError: String?
@@ -576,7 +589,8 @@ actor Updater {
     /// Written before the read throws, as the app may not outlive the error.
     nonisolated func noteDamage(to release: OpenRelease) {
         release.markDamaged()
-        guard copies.value.newest === release else { return }
+        // One a newer copy waits to take over from matters only while the next launch would open it.
+        guard copies.value.newest === release || (try? Self.readPointer(in: store))?.file == release.file else { return }
         let noted = (try? store.read(Key.damaged)).flatMap { $0 }.map { String(decoding: $0, as: UTF8.self) }
         if noted == release.file || noted == release.file + Key.triedSuffix { return }
         try? store.write(Data(release.file.utf8), to: Key.damaged)

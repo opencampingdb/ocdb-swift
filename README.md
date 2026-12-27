@@ -84,7 +84,7 @@ Call `await places.update()` to check at any time. Once a day is plenty. It neve
 | `.formatUnsupported` | The release needs a newer version of this package. The last good copy stays open. |
 | `.failed` | See `reason`: `.network`, `.manifest`, `.checksum`, `.gunzip`, `.parse` or `.storage`. The last good copy stays open. |
 
-`update(knownDataVersion:)` takes the newest release the app has heard of, such as the one an intake's recent list names. When that is the newest one the package has, open or waiting, it makes no request.
+`update(knownDataVersion:)` takes the newest release the app has heard of, such as the one an intake's recent list names. When that is the newest one the package has, open or waiting, it makes no request, unless a read has found that copy damaged.
 
 Calls made while a check runs share it. Cancelling the calling task stops the check, unless another call, or the check `open` started, is waiting for it too. Letting go of the `Places` stops any check.
 
@@ -97,7 +97,7 @@ By default a newer release takes the open one's place as soon as it is checked a
 if places.swapIn() { showPlacesAgain() }
 ```
 
-A check that gets a newer release then answers `.ready`, and every read goes on answering from the open one until `swapIn()`. That answers `false` when none waits, and no check or `onUpdate` follows it. One newer still takes the place of the one that waits. The next launch opens the newest, swapped in or not, and the first download of all opens at once. While one waits, a second database of about 150 MB is on disk.
+A check that gets a newer release then answers `.ready`, and every read goes on answering from the open one until `swapIn()`. That answers `false` when none waits, and no check or `onUpdate` follows it. One newer still takes the place of the one that waits. The next launch opens the newest, swapped in or not, and the first download of all opens at once. So does a release that replaces a copy a read has found damaged. While one waits, a second database of about 150 MB is on disk.
 
 ## Attribution
 
@@ -217,7 +217,7 @@ try places.setOwn(OwnData(
 ))
 ```
 
-The app keeps this data, and the package holds it in memory and writes none of it to the release. `OwnData` is `Codable`, so it is easy to save. Pass it as `own` when you open, and call `setOwn` with all of it again whenever it changes: each call replaces what was laid before, and `OwnData()` takes it all off. When something in it is not right, such as a `lat` of 95, it throws `PlacesError.invalidArgument` and changes nothing. A new release is read with the same data over it. The first read after each `setOwn` lays it, which takes a moment when there are thousands of edits.
+The app keeps this data, and the package holds it in memory and writes none of it to the release. `OwnData` is `Codable`, so it is easy to save, and its JSON is the same in the JavaScript and Kotlin packages. Pass it as `own` when you open, and call `setOwn` with all of it again whenever it changes: each call replaces what was laid before, and `OwnData()` takes it all off. When something in it is not right, such as a `lat` of 95, it throws `PlacesError.invalidArgument` and changes nothing. A new release is read with the same data over it. The first read after each `setOwn` lays it: with thousands of edits that can take a second or more on a phone, so make that read off the main thread.
 
 **`places`** are places the release does not have.
 

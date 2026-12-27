@@ -50,5 +50,6 @@
 {"edits":[{"id":"a","changes":{"location":{"lat":"1","lon":0}}}]},
 {"edits":[{"id":"a","changes":{"kind":""}}]},
 {"edits":[{"id":"a","changes":{"fact_sources":{"fee":1}}}]},
-{"edits":[{"id":"a","changes":{"state":1}}]}
+{"edits":[{"id":"a","changes":{"state":1}}]},
+{"edits":[{"id":"a","changes":{"facts":{"fee":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}}]}
 ]}

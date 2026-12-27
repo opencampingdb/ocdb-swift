@@ -3,37 +3,8 @@ import Testing
 
 @testable import OpenCampingDBPlaces
 
-/// The own data of a shared case, or nil when Swift's types leave no way to write it.
-private func ownData(_ json: Any) throws -> OwnData? {
-    let json = try JSONDecoder().decode([String: JSONValue].self, from: JSONSerialization.data(withJSONObject: json))
-    func objects(_ name: String) -> [[String: JSONValue]] {
-        guard case .array(let list) = json[name] else { return [] }
-        return list.compactMap { if case .object(let object) = $0 { object } else { nil } }
-    }
-    var own = OwnData()
-    for place in objects("places") {
-        guard case .string(let id) = place["id"], case .string(let kind) = place["kind"], case .object(let at) = place["location"], case .number(let lat) = at["lat"], case .number(let lon) = at["lon"]
-        else { return nil }
-        var one = OwnPlace(id: id, kind: Kind(rawValue: kind), location: Location(lat: lat, lon: lon))
-        for (name, value) in place where !["id", "kind", "location"].contains(name) {
-            switch (name, value) {
-            case ("name", .string(let text)): one.name = text
-            case ("facts", .object(let facts)): one.facts = facts
-            case ("facts", _): return nil
-            default: one.fields[name] = value
-            }
-        }
-        own.places.append(one)
-    }
-    for edit in objects("edits") {
-        guard case .string(let id) = edit["id"] else { return nil }
-        var one = PlaceEdit(id: id)
-        if case .bool(let isHidden) = edit["hidden"] { one.isHidden = isHidden }
-        if case .object(let changes) = edit["changes"] { one.changes = changes }
-        own.edits.append(one)
-    }
-    if case .object(let links) = json["links"] { own.links = links.compactMapValues { if case .string(let id) = $0 { id } else { nil } } }
-    return own
+private func ownData(_ json: Any) throws -> OwnData {
+    try JSONDecoder().decode(OwnData.self, from: JSONSerialization.data(withJSONObject: json))
 }
 
 private let route = [Location(lat: -35.5, lon: 149), Location(lat: -34.9, lon: 149)]
@@ -55,6 +26,9 @@ private func answers(_ places: Places) throws -> [String: [String]] {
         "size": [String(try places.count())],
     ]
 }
+
+/// Lists within one another.
+private func nested(_ depth: Int) -> JSONValue { (0..<depth).reduce(.array([])) { value, i in i == 0 ? value : .array([value]) } }
 
 /// A place's record less `updated`, which an own place has from when it was laid.
 private func record(_ place: Place?) throws -> [String: JSONValue]? {
@@ -80,7 +54,7 @@ private func release() throws -> Edits {
         for one in cases {
             let name = Comment(rawValue: one["name"] as! String)
             let want = one["want"] as! JSONObject
-            try places.setOwn(try #require(try ownData(one["own"]!)))
+            try places.setOwn(ownData(one["own"]!))
             for (call, answer) in try answers(places) {
                 let expected = want[call].map { ($0 as? [Any] ?? [$0]).map { "\($0)" } }
                 #expect(answer == expected, "\(name): \(call)")
@@ -121,19 +95,36 @@ private func release() throws -> Edits {
     @Test func refusesWhatIsNotRightAndKeepsWhatWasLaidBefore() async throws {
         let first = try await Opened(release())
         try first.places.setOwn(OwnData(edits: [PlaceEdit(id: "ocdb_1", isHidden: true)]))
-        let shared = try #require(try object(fixture("own.json"))["bad"] as? [JSONObject]).compactMap { try ownData($0) }
-        #expect(shared.count > 10)
+        for bad in try #require(try object(fixture("own.json"))["bad"] as? [JSONObject]) {
+            #expect(throws: (any Error).self, "\(bad)") { try first.places.setOwn(ownData(bad)) }
+        }
+        for text in [
+            #"{"place":[]}"#, #"{"places":[null]}"#, #"{"edits":[{"id":"a","name":"b"}]}"#, #"{"edits":[{"id":"a","isHidden":true}]}"#, #"{"edits":[{"id":"a","hidden":1}]}"#, #"{"links":{"a":1}}"#,
+            #"{"edits":[{"id":"a","changes":{"x":"# + String(repeating: "[", count: 400) + String(repeating: "]", count: 400) + "}}]}",
+        ] {
+            #expect(throws: DecodingError.self, "\(text)") { try JSONDecoder().decode(OwnData.self, from: Data(text.utf8)) }
+        }
         let here = Location(lat: 0, lon: 0)
-        for bad in shared + [
+        for bad in [
             OwnData(places: [OwnPlace(id: "a", kind: .freeCamp, location: Location(lat: .nan, lon: 0))]),
             OwnData(places: [OwnPlace(id: "a", kind: .freeCamp, location: here, facts: ["fee": .number(.infinity)])]),
             OwnData(places: [OwnPlace(id: "a", kind: .freeCamp, location: here, fields: ["name": "A"])]),
             OwnData(edits: [PlaceEdit(id: "a", changes: ["facts": nil])]),
+            OwnData(edits: [PlaceEdit(id: "a", changes: ["x": nested(5000)])]),
         ] {
             #expect(throws: PlacesError.self, "\(bad)") { try first.places.setOwn(bad) }
             await #expect(throws: PlacesError.self) { try await launch(first.folder, first.server, own: bad) }
         }
         #expect(try first.places.get("ocdb_1") == nil)
+    }
+
+    @Test func takesValuesAsDeepAsTheLimitAndAnyText() async throws {
+        let places = try await Opened(release()).places
+        let odd = "\"\\/\u{0}\u{1f}\n\u{2028}é🏕\u{fffe}"
+        let facts: [String: JSONValue] = ["deep": nested(63), odd: .string(odd), "numbers": [1, -2.5, 1e-7, 1e300, 9_007_199_254_740_991], "flags": [true, false, nil, [:]]]
+        try places.setOwn(OwnData(edits: [PlaceEdit(id: "ocdb_1", changes: ["facts": .object(facts)])]))
+        guard case .object(let got) = try record(places.get("ocdb_1"))?["facts"] else { throw PlacesError.unreadable("no facts") }
+        #expect(got.filter { facts[$0.key] != nil } == facts)
     }
 
     @Test func putsPlacesWithTheSameWordsInTheOrderOfTheirIDs() async throws {
@@ -165,6 +156,7 @@ private func release() throws -> Edits {
             places: [OwnPlace(id: "local_1", kind: .freeCamp, location: Location(lat: -35.1, lon: 149.2), name: "Flat", facts: ["fee": 2.5, "toilets": true, "notes": ["a", 1, nil]])],
             edits: [PlaceEdit(id: "ocdb_1", isHidden: false, changes: ["name": nil])], links: ["a": "b"])
         #expect(try JSONDecoder().decode(OwnData.self, from: JSONEncoder().encode(own)) == own)
+        #expect(try JSONDecoder().decode(OwnData.self, from: Data("{}".utf8)) == OwnData())
     }
 
     @Test func isReadAndLaidFromManyThreads() async throws {

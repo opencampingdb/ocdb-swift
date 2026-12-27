@@ -21,21 +21,36 @@ extension JSONValue: ExpressibleByNilLiteral, ExpressibleByBooleanLiteral, Expre
     public init(dictionaryLiteral elements: (String, JSONValue)...) { self = .object(Dictionary(elements, uniquingKeysWith: { $1 })) }
 }
 
+/// Any name of a field.
+private struct AnyKey: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+}
+
 extension JSONValue: Codable {
     public init(from decoder: any Decoder) throws {
+        // `setOwn` takes none as deep, and a decoder that goes much deeper can run out of stack.
+        guard decoder.codingPath.count < 2 * Self.deepest else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "it is nested too deep"))
+        }
         let value = try decoder.singleValueContainer()
         if value.decodeNil() {
             self = .null
+        } else if let string = try? value.decode(String.self) {
+            self = .string(string)
         } else if let bool = try? value.decode(Bool.self) {
             self = .bool(bool)
         } else if let number = try? value.decode(Double.self) {
             self = .number(number)
-        } else if let string = try? value.decode(String.self) {
-            self = .string(string)
-        } else if let array = try? value.decode([JSONValue].self) {
+        } else if var list = try? decoder.unkeyedContainer() {
+            var array: [JSONValue] = []
+            while !list.isAtEnd { array.append(try list.decode(JSONValue.self)) }
             self = .array(array)
         } else {
-            self = .object(try value.decode([String: JSONValue].self))
+            let fields = try decoder.container(keyedBy: AnyKey.self)
+            self = .object(Dictionary(try fields.allKeys.map { ($0.stringValue, try fields.decode(JSONValue.self, forKey: $0)) }, uniquingKeysWith: { $1 }))
         }
     }
 
@@ -52,8 +67,82 @@ extension JSONValue: Codable {
     }
 }
 
+extension JSONValue {
+    /// Levels of arrays and objects in a field: more than any record has, and few enough for every reader of JSON.
+    fileprivate static let deepest = 64
+
+    /// What JSONSerialization read.
+    fileprivate init(_ any: Any) {
+        switch any {
+        case let string as String: self = .string(string)
+        // What it read as true or false has the type of a C char, and no number has.
+        case let number as NSNumber: self = String(cString: number.objCType) == "c" ? .bool(number.boolValue) : .number(number.doubleValue)
+        case let array as [Any]: self = .array(array.map(JSONValue.init))
+        case let object as [String: Any]: self = .object(object.mapValues(JSONValue.init))
+        default: self = .null
+        }
+    }
+
+    /// Adds the value as JSON, an object's keys in order. JSONSerialization does the same many times slower on some systems.
+    fileprivate func write(to out: inout [UInt8]) {
+        switch self {
+        case .null: out += "null".utf8
+        case .bool(let bool): out += (bool ? "true" : "false").utf8
+        // Whole, or SQLite would read it as a decimal number.
+        case .number(let number): out += (Int(exactly: number)?.description ?? number.description).utf8
+        case .string(let string): Self.write(string, to: &out)
+        case .array(let array):
+            out.append(UInt8(ascii: "["))
+            for (i, value) in array.enumerated() {
+                if i > 0 { out.append(UInt8(ascii: ",")) }
+                value.write(to: &out)
+            }
+            out.append(UInt8(ascii: "]"))
+        case .object(let object):
+            out.append(UInt8(ascii: "{"))
+            for (i, (name, value)) in object.sorted(by: { $0.key < $1.key }).enumerated() {
+                if i > 0 { out.append(UInt8(ascii: ",")) }
+                Self.write(name, to: &out)
+                out.append(UInt8(ascii: ":"))
+                value.write(to: &out)
+            }
+            out.append(UInt8(ascii: "}"))
+        }
+    }
+
+    private static func write(_ string: String, to out: inout [UInt8]) {
+        let hex = Array("0123456789abcdef".utf8)
+        out.append(UInt8(ascii: "\""))
+        for byte in string.utf8 {
+            switch byte {
+            case UInt8(ascii: "\""), UInt8(ascii: "\\"): out += [UInt8(ascii: "\\"), byte]
+            case 0..<0x20: out += "\\u00".utf8 + [hex[Int(byte >> 4)], hex[Int(byte & 15)]]
+            default: out.append(byte)
+            }
+        }
+        out.append(UInt8(ascii: "\""))
+    }
+
+    fileprivate var isFinite: Bool {
+        switch self {
+        case .number(let number): number.isFinite
+        case .array(let array): array.allSatisfy(\.isFinite)
+        case .object(let object): object.values.allSatisfy(\.isFinite)
+        default: true
+        }
+    }
+
+    fileprivate func isTooDeep(_ left: Int = deepest) -> Bool {
+        switch self {
+        case .array(let array): left == 0 || array.contains { $0.isTooDeep(left - 1) }
+        case .object(let object): left == 0 || object.values.contains { $0.isTooDeep(left - 1) }
+        default: false
+        }
+    }
+}
+
 /// A place of the app's own, laid beside the release's: see `Places.setOwn`.
-public struct OwnPlace: Hashable, Sendable, Codable {
+public struct OwnPlace: Hashable, Sendable {
     /// 1 to 200 letters, digits or signs, with no spaces, such as `local_1`. Never reuse one.
     public var id: String
     public var kind: Kind
@@ -76,7 +165,7 @@ public struct OwnPlace: Hashable, Sendable, Codable {
 }
 
 /// A change of the app's own to one place, of the release or its own: see `Places.setOwn`.
-public struct PlaceEdit: Hashable, Sendable, Codable {
+public struct PlaceEdit: Hashable, Sendable {
     /// The place's id. One it had before a merge will do, and so will one that `links` leads to it.
     public var id: String
     /// True leaves the place out of every read, `get` included, as if there were no such place. Nil says nothing.
@@ -97,7 +186,10 @@ public struct PlaceEdit: Hashable, Sendable, Codable {
 }
 
 /// What an app lays over the release. The app keeps it, as the package holds it only in memory: see `Places.setOwn`.
-public struct OwnData: Hashable, Sendable, Codable {
+///
+/// As JSON it is what the JavaScript and Kotlin packages take: `{"places": [{"id", "kind", "location", ...}],
+/// "edits": [{"id", "hidden", "changes"}], "links": {}}`, with any part left out. A name they do not know is an error.
+public struct OwnData: Hashable, Sendable {
     /// Places the release does not have. One is left out once the release has its id, or the id `links` gives for it.
     public var places: [OwnPlace]
     /// Changes, in order: of two to the same field the later counts. One to a place there is not is kept, as a later release may have it.
@@ -112,6 +204,93 @@ public struct OwnData: Hashable, Sendable, Codable {
     }
 }
 
+extension OwnPlace: Codable {
+    public init(from decoder: any Decoder) throws {
+        var fields = Parts(try decoder.singleValueContainer().decode([String: JSONValue].self), decoder)
+        guard case .object(let at) = fields.take("location"), case .number(let lat) = at["lat"], case .number(let lon) = at["lon"] else { throw fields.wrong("location must have a lat and a lon") }
+        (id, kind, location) = (try fields.text("id"), Kind(rawValue: try fields.text("kind")), Location(lat: lat, lon: lon))
+        name = fields.has("name") ? try fields.text("name") : nil
+        _ = fields.take("name")
+        facts = try fields.object("facts")
+        self.fields = fields.left
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var all = fields
+        (all["id"], all["kind"]) = (.string(id), .string(kind.rawValue))
+        all["location"] = .object(["lat": .number(location.lat), "lon": .number(location.lon)])
+        all["name"] = name.map(JSONValue.string)
+        all["facts"] = facts.isEmpty ? .none as JSONValue? : .object(facts)
+        try all.encode(to: encoder)
+    }
+}
+
+extension PlaceEdit: Codable {
+    public init(from decoder: any Decoder) throws {
+        var fields = Parts(try decoder.singleValueContainer().decode([String: JSONValue].self), decoder)
+        id = try fields.text("id")
+        switch fields.take("hidden") {
+        case nil: isHidden = nil
+        case .bool(let bool): isHidden = bool
+        default: throw fields.wrong("hidden must be true or false")
+        }
+        changes = try fields.object("changes")
+        try fields.end()
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var all: [String: JSONValue] = ["id": .string(id)]
+        all["hidden"] = isHidden.map(JSONValue.bool)
+        all["changes"] = changes.isEmpty ? .none as JSONValue? : .object(changes)
+        try all.encode(to: encoder)
+    }
+}
+
+extension OwnData: Codable {
+    private enum CodingKeys: String, CodingKey, CaseIterable { case places, edits, links }
+
+    public init(from decoder: any Decoder) throws {
+        for key in try decoder.container(keyedBy: AnyKey.self).allKeys where CodingKeys(stringValue: key.stringValue) == nil {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "\(key.stringValue) is not a part of own data"))
+        }
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        places = try values.decodeIfPresent([OwnPlace].self, forKey: .places) ?? []
+        edits = try values.decodeIfPresent([PlaceEdit].self, forKey: .edits) ?? []
+        links = try values.decodeIfPresent([String: String].self, forKey: .links) ?? [:]
+    }
+}
+
+/// The fields of an object while they are read, each taken once.
+private struct Parts {
+    private(set) var left: [String: JSONValue]
+    private let path: [any CodingKey]
+
+    init(_ fields: [String: JSONValue], _ decoder: any Decoder) { (left, path) = (fields, decoder.codingPath) }
+
+    func has(_ name: String) -> Bool { left[name] != nil && left[name] != .null }
+
+    mutating func take(_ name: String) -> JSONValue? { left.removeValue(forKey: name) }
+
+    mutating func text(_ name: String) throws -> String {
+        guard case .string(let text) = take(name) else { throw wrong("\(name) must be a text") }
+        return text
+    }
+
+    mutating func object(_ name: String) throws -> [String: JSONValue] {
+        switch take(name) {
+        case nil: return [:]
+        case .object(let object): return object
+        default: throw wrong("\(name) must be an object")
+        }
+    }
+
+    func end() throws {
+        if let name = left.keys.min() { throw wrong("\(name) is not a part of this") }
+    }
+
+    func wrong(_ what: String) -> DecodingError { .dataCorrupted(.init(codingPath: path, debugDescription: what)) }
+}
+
 /// Own data once checked.
 ///
 /// The JavaScript and Kotlin packages lay it by the same rules. Keep the three in step.
@@ -122,6 +301,9 @@ final class CheckedOwn: Sendable {
     let links: [String: String]
     /// When it was laid, for the `updated` of places given without one.
     let at: String
+
+    static let none = CheckedOwn()
+    private init() { (places, edits, links, at) = ([:], [], [:], "") }
 
     var isEmpty: Bool { places.isEmpty && edits.isEmpty && links.isEmpty }
     /// The ids of a release this may touch.
@@ -157,6 +339,8 @@ final class CheckedOwn: Sendable {
     /// Checks what every record must hold, and fills in the group of a new kind.
     private static func check(_ changes: [String: JSONValue], _ at: String) throws -> [String: JSONValue] {
         if changes["id"] != nil { throw bad("\(at).id cannot be changed") }
+        // Before anything else goes through them, as going too deep would run out of stack.
+        guard !changes.values.contains(where: { $0.isTooDeep() }) else { throw bad("\(at) holds arrays or objects more than \(JSONValue.deepest) deep") }
         for name in ["kind", "group", "status", "updated"] {
             guard let value = changes[name] else { continue }
             guard case .string(let text) = value, !text.isEmpty else { throw bad("\(at).\(name) must be a text") }
@@ -187,30 +371,6 @@ final class CheckedOwn: Sendable {
         guard case .string(let kind) = changes["kind"], changes["group"] == nil else { return changes }
         guard let group = Kind(rawValue: kind).group else { throw bad("\(at) must have a group, as this package does not know the kind \(kind)") }
         return changes.merging(["group": .string(group.rawValue)]) { $1 }
-    }
-}
-
-extension JSONValue {
-    fileprivate var isFinite: Bool {
-        switch self {
-        case .number(let number): number.isFinite
-        case .array(let array): array.allSatisfy(\.isFinite)
-        case .object(let object): object.values.allSatisfy(\.isFinite)
-        default: true
-        }
-    }
-
-    /// As JSONSerialization writes it.
-    fileprivate var any: Any {
-        switch self {
-        case .null: NSNull()
-        case .bool(let bool): bool
-        // Whole, or SQLite would read it as a decimal number.
-        case .number(let number): Int(exactly: number) ?? number
-        case .string(let string): string
-        case .array(let array): array.map(\.any)
-        case .object(let object): object.mapValues(\.any)
-        }
     }
 }
 
@@ -260,10 +420,12 @@ final class Laid: Sendable {
             return way.last { own.places[$0] != nil }
         }
 
+        // Records are slow to read, so only those that change are.
+        let released = try Touched.records(Set(own.edits.compactMap { $0.changes.isEmpty ? nil : lead($0.id) }.filter { touched.places[$0] != nil }), in: release)
         var records: [String: Record] = [:]
         var hidden: Set<String> = []
         for (id, changes) in own.places where touched.places[id] == nil && lead(id) == id {
-            let blank: JSONFields = ["id": id, "name": NSNull(), "osm": NSNull(), "status": "open", "rating": NSNull(), "updated": own.at]
+            let blank: JSONFields = ["id": .string(id), "name": .null, "osm": .null, "status": "open", "rating": .null, "updated": .string(own.at)]
             records[id] = Record(fields: blank).changed(by: changes)
         }
         for edit in own.edits {
@@ -271,12 +433,12 @@ final class Laid: Sendable {
             if let isHidden = edit.isHidden, let id = lead(edit.id, throughMerges: false) {
                 if isHidden { hidden.insert(id) } else { hidden.remove(id) }
             }
-            guard !edit.changes.isEmpty, let id = lead(edit.id), let record = records[id] ?? touched.places[id]?.record else { continue }
+            guard !edit.changes.isEmpty, let id = lead(edit.id), let record = records[id] ?? released[id] else { continue }
             records[id] = record.changed(by: edit.changes)
         }
         for id in hidden { records[id] = nil }
         replaced = hidden.union(records.keys).filter { touched.places[$0] != nil }
-        replacedRows = Set(replaced.compactMap { touched.places[$0]?.row })
+        replacedRows = Set(replaced.compactMap { touched.places[$0] })
         ids = Set(records.keys)
         self.hidden = hidden
         var leads: [String: String] = [:]
@@ -301,12 +463,13 @@ final class Laid: Sendable {
             let insert = try session.prepare("INSERT INTO places VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
             defer { insert.finalize() }
             for (id, record) in records {
-                func text(_ name: String) -> SQLValue { (record.fields[name] as? String).map(SQLValue.text) ?? .null }
-                let location = record.fields["location"] as? JSONFields
-                func degrees(_ name: String) -> SQLValue { (location?[name] as? NSNumber).map { .real($0.doubleValue) } ?? .null }
-                let json = try JSONSerialization.data(withJSONObject: record.fields, options: .sortedKeys)
+                func text(_ name: String) -> SQLValue { if case .string(let text) = record.fields[name] { .text(text) } else { .null } }
+                let location = record.part("location")
+                func degrees(_ name: String) -> SQLValue { if case .number(let number) = location[name] { .real(number) } else { .null } }
+                var json: [UInt8] = []
+                JSONValue.object(record.fields).write(to: &json)
                 _ = try insert.run([
-                    .text(id), text("name"), text("kind"), text("group"), degrees("lat"), degrees("lon"), text("status"), record.state.map(SQLValue.text) ?? .null, text("standing"), .text([UInt8](json)),
+                    .text(id), text("name"), text("kind"), text("group"), degrees("lat"), degrees("lon"), text("status"), record.state.map(SQLValue.text) ?? .null, text("standing"), .text(json),
                 ])
             }
             try session.run("COMMIT")
@@ -331,12 +494,12 @@ final class Laid: Sendable {
     }
 }
 
-private typealias JSONFields = [String: Any]
+private typealias JSONFields = [String: JSONValue]
 
 /// What of a release own data touches.
 private struct Touched {
-    /// The release's places with the ids asked for or merged into. The record is nil when it cannot be read.
-    var places: [String: (row: Int64, record: Record?)] = [:]
+    /// The rows of the release's places with the ids asked for or merged into.
+    var places: [String: Int64] = [:]
     /// For each id asked for that was merged, the id of the place it became.
     var merged: [String: String] = [:]
 
@@ -346,14 +509,21 @@ private struct Touched {
         _ = try release.rows("SELECT m.id, m.merged_into FROM merged m JOIN places p ON p.id = m.merged_into WHERE m.id IN (SELECT value FROM json_each(?))", [.text(SQL.json(Array(ids)))]) {
             if let id = $0.text(0), let into = $0.text(1) { merged[id] = into }
         }
-        let wanted = Array(ids.union(merged.values))
-        _ = try release.rows("SELECT id, rowid, state, record FROM places WHERE id IN (SELECT value FROM json_each(?))", [.text(SQL.json(wanted))]) { row in
-            guard let id = row.text(0), let number = row.integer(1) else { return }
-            // One the package cannot read is left as it is.
-            let data = row.data(3).flatMap { (try? Place(record: $0)) == nil ? nil : $0 }
-            let fields = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? JSONFields }
-            places[id] = (Int64(number), fields.map { Record(fields: $0, state: $0["state"] as? String ?? row.text(2)) })
+        _ = try release.rows("SELECT id, rowid FROM places WHERE id IN (SELECT value FROM json_each(?))", [.text(SQL.json(Array(ids.union(merged.values))))]) { row in
+            if let id = row.text(0), let number = row.integer(1) { places[id] = Int64(number) }
         }
+    }
+
+    /// The records of places of a release by id, less any the package cannot read, which is left as it is.
+    static func records(_ ids: Set<String>, in release: SQLiteConnection) throws -> [String: Record] {
+        if ids.isEmpty { return [:] }
+        var records: [String: Record] = [:]
+        _ = try release.rows("SELECT id, state, record FROM places WHERE id IN (SELECT value FROM json_each(?))", [.text(SQL.json(Array(ids)))]) { row in
+            guard let id = row.text(0), let json = row.data(2).flatMap({ try? JSONSerialization.jsonObject(with: $0) }), case .object(let fields) = JSONValue(json) else { return }
+            let record = Record(fields: fields, state: fields["state"].flatMap { if case .string(let state) = $0 { state } else { nil } } ?? row.text(1))
+            if record.isPlace { records[id] = record }
+        }
+        return records
     }
 }
 
@@ -368,33 +538,42 @@ private struct Record {
     /// The fields every record has, null where there is nothing.
     private static let nullable: Set<String> = ["name", "osm", "rating"]
 
+    /// The entries of a field that holds an object.
+    func part(_ name: String) -> JSONFields { if case .object(let part) = fields[name] { part } else { [:] } }
+
+    /// Whether it has what `Place` cannot do without, which is far quicker to tell than by reading one.
+    var isPlace: Bool {
+        let location = part("location")
+        guard case .object = fields["facts"], case .number = location["lat"], case .number = location["lon"] else { return false }
+        return ["id", "kind", "group", "status", "updated"].allSatisfy { if case .string = fields[$0] { true } else { false } }
+    }
+
     func changed(by changes: [String: JSONValue]) -> Record {
         var out = self
-        func part(_ name: String) -> JSONFields { fields[name] as? JSONFields ?? [:] }
         var (facts, sources, dates, rules) = (part("facts"), part("fact_sources"), part("fact_dates"), part("fact_rules"))
         /// What said where the old value came from does not hold for the new one.
         func from(_ name: String, _ value: JSONValue) {
-            sources[name] = value == .null ? nil : "feedback"
+            sources[name] = value == .null ? .none as JSONValue? : "feedback"
             dates[name] = nil
             rules[name] = nil
         }
         func lay(_ entries: JSONValue?, over part: inout JSONFields) {
             guard case .object(let entries) = entries else { return }
-            for (name, value) in entries { part[name] = value == .null ? nil : value.any }
+            for (name, value) in entries { part[name] = value == .null ? .none as JSONValue? : value }
         }
         for (name, value) in changes where !["facts", "fact_sources", "fact_dates"].contains(name) {
-            out.fields[name] = value == .null && !Self.nullable.contains(name) ? nil : value.any
-            if name == "state" { out.state = value.any as? String }
+            out.fields[name] = value == .null && !Self.nullable.contains(name) ? .none as JSONValue? : value
+            if name == "state" { if case .string(let state) = value { out.state = state } else { out.state = nil } }
             if Self.sourced.contains(name) { from(name, value) }
         }
         lay(changes["facts"], over: &facts)
         if case .object(let entries) = changes["facts"] { for (name, value) in entries { from(name, value) } }
         lay(changes["fact_sources"], over: &sources)
         lay(changes["fact_dates"], over: &dates)
-        out.fields["facts"] = facts
-        out.fields["fact_sources"] = sources
-        if fields["fact_dates"] != nil || !dates.isEmpty { out.fields["fact_dates"] = dates }
-        if changes["fact_rules"] == nil, fields["fact_rules"] != nil || !rules.isEmpty { out.fields["fact_rules"] = rules }
+        out.fields["facts"] = .object(facts)
+        out.fields["fact_sources"] = .object(sources)
+        if fields["fact_dates"] != nil || !dates.isEmpty { out.fields["fact_dates"] = .object(dates) }
+        if changes["fact_rules"] == nil, fields["fact_rules"] != nil || !rules.isEmpty { out.fields["fact_rules"] = .object(rules) }
         return out
     }
 }
