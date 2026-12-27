@@ -79,11 +79,25 @@ Call `await places.update()` to check at any time. Once a day is plenty. It neve
 | --- | --- |
 | `.upToDate` | The latest release is already open. |
 | `.updated` | A new release is open. `stored` is false when it could not be kept, for example on a full disk, so the next launch starts from the older copy. |
+| `.ready` | Only with `holdsUpdates`: a new release has been stored and waits for `swapIn()`. `waitingVersion` names it. |
 | `.olderRelease` | The manifest names a release older than the open one, so nothing changed. The app never moves back. |
 | `.formatUnsupported` | The release needs a newer version of this package. The last good copy stays open. |
 | `.failed` | See `reason`: `.network`, `.manifest`, `.checksum`, `.gunzip`, `.parse` or `.storage`. The last good copy stays open. |
 
+`update(knownDataVersion:)` takes the newest release the app has heard of, such as the one an intake's recent list names. When that is the newest one the package has, open or waiting, it makes no request, unless a read has found that copy damaged.
+
 Calls made while a check runs share it. Cancelling the calling task stops the check, unless another call, or the check `open` started, is waiting for it too. Letting go of the `Places` stops any check.
+
+### When a new release swaps in
+
+By default a newer release takes the open one's place as soon as it is checked and stored. To choose the moment, for example so a list does not change under a person's finger, open with `holdsUpdates: true`:
+
+```swift
+// When the app goes to the background, or the person leaves the map:
+if places.swapIn() { showPlacesAgain() }
+```
+
+A check that gets a newer release then answers `.ready`, and every read goes on answering from the open one until `swapIn()`. That answers `false` when none waits, and no check or `onUpdate` follows it. One newer still takes the place of the one that waits. The next launch opens the newest, swapped in or not, and the first download of all opens at once. When a read has found the open copy damaged, the next check swaps in the release that waits, or the one it downloads, at once and answers `.updated`. It answers `.ready` when it swapped one in and then found a newer one, which now waits. Whatever it answers, also when it then fails, its `dataVersion` names the release that is open now. While one waits, a second database of about 150 MB is on disk.
 
 ## Attribution
 
@@ -101,6 +115,8 @@ Where space is tight, such as a map corner or a bar fixed below a list, a phone 
 | `bundled` | none | A release shipped in the app. The newer of it and the stored copy opens: the stored one when either's time cannot be read. |
 | `checksForUpdates` | `true` | Whether to check after opening. With `false`, nothing is fetched unless there is no copy at all. |
 | `downloadsWhenMissing` | `true` | Whether to download the latest release when there is no copy at all. With `false`, `open` throws an `OpenError` whose reason is `.noCopy` instead. With `checksForUpdates` `false` too, `open` makes no request. |
+| `holdsUpdates` | `false` | Whether a newer release waits for `swapIn()`. See [When a new release swaps in](#when-a-new-release-swaps-in). |
+| `own` | none | The app's own places and edits, laid over the release from the start. See [Your own places and edits](#your-own-places-and-edits). |
 | `manifestURL` | the latest release's manifest | Must be https. |
 | `downloader` | `URLSessionDownloader()` | Makes the requests. Pass `URLSessionDownloader(session:)` for a session of your own, such as one that waits for Wi-Fi, or your own `ReleaseDownloader`. |
 | `onUpdate` | none | Called on no particular thread each time a check finishes. |
@@ -120,9 +136,12 @@ It throws `OpenError`, with a `reason`, when there is no copy and none could be,
 | `counts(of:bounds:kinds:groups:where:includeClosed:)` | How many places there are, by kind and by fact, and how many more only do not say. See [Maps and counts](#maps-and-counts). |
 | `get(_:)` | The place with this id. A merged id leads to the place it was merged into. Nil when the id was removed. |
 | `resolveID(_:)` | The id a stored id points at now, or nil when it was removed. Use it to move a saved favourite or note. |
-| `count()`, `all()` | How many places the release holds, closed ones too, and every one. `all()` is slow and takes a lot of memory: use `near` and `get`. Like `near`, it leaves out a place whose record cannot be read, which no release should hold. |
+| `count()`, `all()` | How many places there are, closed ones too, and every one. `all()` is slow and takes a lot of memory: use `near` and `get`. Like `near`, it leaves out a place whose record cannot be read, which no release should hold. |
 | `info`, `dataVersion`, `attribution` | The open release. |
-| `update()`, `lastUpdate` | See [Updates](#updates). |
+| `released(_:)` | The place as the release has it, without the app's own data. |
+| `setOwn(_:)` | Lays the app's own places and edits over the release. See [Your own places and edits](#your-own-places-and-edits). |
+| `update(knownDataVersion:)`, `lastUpdate` | See [Updates](#updates). |
+| `swapIn()`, `waitingVersion` | See [When a new release swaps in](#when-a-new-release-swaps-in). |
 
 `near`, `along`, `search`, `countSearch`, `list` and `counts` leave out places whose `status` is `.closed`. Pass `includeClosed: true` to have them too, for example to let someone report that one has opened again. `get(_:)` always answers them, so a saved favourite that has closed still opens: check its `status`. Places that are `.reportedClosed` or `.temporarilyClosed` are never left out: show a warning with them. Before 0.1.0-beta.3 `near`, `along` and `search` answered closed places as well.
 
@@ -182,6 +201,42 @@ let counts = try places.counts(of: [.toilets, .showers], groups: [.overnight], w
 - `Bounds` is in degrees. When `west` is more than `east`, the box crosses longitude 180.
 - `counts` gives `total`, as many as `list`; `unknown`, how many more there would be with every filter in `includeUnknown`; `byKind`; and `byFact`, with how many places say yes, say no and do not say for each fact asked about.
 - Call them off the main thread: over the whole release they take a second or more on a phone.
+
+### Your own places and edits
+
+An app often has places and changes of its own: one a person just added, a correction sent and not in the data yet, a place somebody chose to hide. Give them to `setOwn` and every read answers with them, `counts`, `search` and `count()` included.
+
+```swift
+try places.setOwn(OwnData(
+    places: [OwnPlace(id: "local_1", kind: .freeCamp, location: Location(lat: -35.1, lon: 149.2), name: "Creek Flat", facts: ["toilets": true])],
+    edits: [
+        PlaceEdit(id: "ocdb_01J00000000000000000000001", changes: ["name": "New name", "facts": ["showers": true, "fee": nil]]),
+        PlaceEdit(id: "ocdb_01J00000000000000000000003", isHidden: true),
+    ],
+    links: ["local_2": "ocdb_01J00000000000000000000008"]
+))
+```
+
+The app keeps this data, and the package holds it in memory and writes none of it to the release. `OwnData` is `Codable`, so it is easy to save, and its JSON is the same in the JavaScript and Kotlin packages. Pass it as `own` when you open, and call `setOwn` with all of it again whenever it changes: each call replaces what was laid before, and `OwnData()` takes it all off. When something in it is not right, such as a `lat` of 95, it throws `PlacesError.invalidArgument` and changes nothing. A new release is read with the same data over it. The first read after each `setOwn`, and after a `swapIn()` that follows one, lays it: with thousands of edits that can take a second or more on a phone, so make that read off the main thread.
+
+**`places`** are places the release does not have.
+
+- The `id` is 1 to 200 letters, digits or signs with no spaces: `local_1` is fine.
+- `facts` and `fields` go by their names in the release, such as `drinking_water`. `fields` holds anything else a place's record may have, such as `description`. Left out, `status` is `open`. Give `state`, such as `"NSW"`, for the `states` filter to find it, and `group` for a kind the package does not know.
+- Once the release has a place with that id, or the place `links` leads it to, the release's place is the one read.
+
+**`edits`** change places, the release's or your own, in the order given: of two changes to one field, the later counts.
+
+- `changes` holds fields by their names in the release. `facts`, `fact_sources` and `fact_dates` change only the entries named, and any other field is replaced whole. `nil` takes a fact or field off (`name`, `osm` and `rating` become null).
+- A changed fact, `name`, `location`, `status` or `description` gets the source `feedback` and loses its old date, as the old ones were of the old value. Give `fact_sources` and `fact_dates` in the same edit to say otherwise.
+- `isHidden: true` leaves the place out of every read, `get(_:)` included. A later edit with `isHidden: false` brings it back.
+- An edit to an id that was merged changes the place it became. Hiding a merged id hides nothing, as that says nothing about the place it became.
+- An edit to a place the release does not have is kept, and counts when a later release has it.
+- An edit stays over every later release until you take it off. `released(_:)` gives the release's own version, so you can tell when it has caught up.
+
+**`links`** lead one id to another: for a place the person added on this phone, from your id to the one it got in Open Camping DB. `get(_:)` and `resolveID(_:)` follow them, and so do edits. An id the release has always means the release's place.
+
+An intake's recent list, what people sent since the last release, can be laid over the same way: a new place as an `OwnPlace`, a change as a `PlaceEdit` with the fact and its date, and a place taken down as one with `isHidden: true`. Leave out the changes whose `in_data_at` is before the open release was made.
 
 ### `Place`
 

@@ -1,7 +1,7 @@
 import Foundation
 
 /// A point, in degrees (WGS 84).
-public struct Location: Hashable, Sendable, Decodable {
+public struct Location: Hashable, Sendable, Codable {
     public let lat: Double
     public let lon: Double
 

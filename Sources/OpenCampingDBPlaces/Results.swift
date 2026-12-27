@@ -7,6 +7,8 @@ public struct UpdateResult: Hashable, Sendable {
         case upToDate
         /// A new release was checked, stored and opened. The same `Places` now answers from it: show it again.
         case updated
+        /// The same, but with `holdsUpdates` the new release waits for `Places.swapIn()`, and `waitingVersion` names it.
+        case ready
         /// The manifest names a release made before the open one (a stale or
         /// re-pointed manifest), so nothing was downloaded and the open copy stays.
         case olderRelease
@@ -20,19 +22,22 @@ public struct UpdateResult: Hashable, Sendable {
     public let status: Status
     /// The release open after the call.
     public let dataVersion: String
+    /// The release that waits for `Places.swapIn()`, when one does.
+    public let waitingVersion: String?
     /// Set when `status` is `failed`.
     public let reason: UpdateFailure?
-    /// Set when `status` is `updated`: false when the new release is open but
-    /// could not be stored (a full disk, say), so the next launch starts from
+    /// Set when `status` is `updated`, or `ready` for a release this check
+    /// downloaded: false when the new release is open, or waits, but could not be stored (a full disk, say), so the next launch starts from
     /// the older copy again. `message` says why.
     public let stored: Bool?
     /// What went wrong, for a log rather than a person to read. It also says
     /// when changesets did not apply and the whole database was downloaded instead.
     public let message: String?
 
-    init(_ status: Status, dataVersion: String, reason: UpdateFailure? = nil, stored: Bool? = nil, message: String? = nil) {
+    init(_ status: Status, dataVersion: String, waitingVersion: String? = nil, reason: UpdateFailure? = nil, stored: Bool? = nil, message: String? = nil) {
         self.status = status
         self.dataVersion = dataVersion
+        self.waitingVersion = waitingVersion
         self.reason = reason
         self.stored = stored
         self.message = message

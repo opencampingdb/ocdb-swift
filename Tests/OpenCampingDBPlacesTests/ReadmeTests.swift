@@ -19,6 +19,21 @@ private enum Readme {
 
     @MainActor static func showPlacesAgain() {}
 
+    static func own(_ places: Places) throws {
+        try places.setOwn(OwnData(
+            places: [OwnPlace(id: "local_1", kind: .freeCamp, location: Location(lat: -35.1, lon: 149.2), name: "Creek Flat", facts: ["toilets": true])],
+            edits: [
+                PlaceEdit(id: "ocdb_01J00000000000000000000001", changes: ["name": "New name", "facts": ["showers": true, "fee": nil]]),
+                PlaceEdit(id: "ocdb_01J00000000000000000000003", isHidden: true),
+            ],
+            links: ["local_2": "ocdb_01J00000000000000000000008"]
+        ))
+    }
+
+    @MainActor static func swap(_ places: Places) {
+        if places.swapIn() { showPlacesAgain() }
+    }
+
     static func bundled(_ bundled: BundledRelease) async throws {
         _ = try await Places.open(bundled: bundled) { result in
             if result.status == .updated { Task { @MainActor in showPlacesAgain() } }
@@ -26,8 +41,10 @@ private enum Readme {
     }
 }
 
-@Test func theREADMEsCodeCompiles() {
+@Test @MainActor func theREADMEsCodeCompiles() {
     _ = Readme.quickstart
     _ = Readme.search
+    _ = Readme.own
+    _ = Readme.swap
     _ = Readme.bundled
 }

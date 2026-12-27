@@ -239,6 +239,38 @@ private let manifest = manifestURL.absoluteString
         #expect(try folder.files == folder.expected())
     }
 
+    @Test func swapsInTheReleaseThatWaitsOnceTheOpenOneIsFoundDamaged() async throws {
+        let (folder, server, _, many) = try await damaged()
+        let (places, _) = try await launch(folder, server, holds: true)
+        try server.publish(TestRelease(Edits(n: 2, places: many)))
+        #expect(await places.update().status == .ready)
+        #expect(throws: PlacesError.self) { try places.all() }
+        #expect(await places.update() == UpdateResult(.updated, dataVersion: dataVersion(2), stored: true))
+        #expect(try places.all().count == 400)
+        #expect(await places.update().status == .upToDate)
+    }
+
+    @Test func swapsInTheReplacementOfADamagedCopyAtOnceThoughUpdatesAreHeld() async throws {
+        let (folder, server, _, many) = try await damaged()
+        let (places, _) = try await launch(folder, server, holds: true)
+        #expect(throws: PlacesError.self) { try places.all() }
+        try server.publish(TestRelease(Edits(n: 3, places: many)))
+        #expect(await places.update() == UpdateResult(.updated, dataVersion: dataVersion(3), stored: true))
+        #expect(places.waitingVersion == nil)
+        #expect(try places.all().count == 400)
+        try await eventually { folder.databases.count == 1 }
+    }
+
+    @Test func notesDamageToTheCopyTheNextLaunchOpensThoughANewerOneWaits() async throws {
+        let (folder, server, _, many) = try await damaged()
+        let (places, _) = try await launch(folder, server, holds: true, faults: { $0.failsPointer = true })
+        try server.publish(TestRelease(Edits(n: 2, places: many)))
+        let result = await places.update()
+        #expect(result.status == .ready && result.stored == false)
+        #expect(throws: PlacesError.self) { try places.all() }
+        #expect(folder.files.contains("damaged.txt"))
+    }
+
     @Test func aLaunchAfterACopyWasFoundDamagedReplacesIt() async throws {
         let (folder, server, release, _) = try await damaged()
         do {
@@ -643,7 +675,7 @@ private let manifest = manifestURL.absoluteString
         #expect(await updater.update().stored == true)
         store.failsPointerRead = false
         // What a query under way holds: its file goes only after it.
-        let reader = try #require(updater.current.value)
+        let reader = try #require(updater.copies.value.read)
         try first.server.publish(TestRelease(Edits(n: 3)))
         #expect(await updater.update().stored == true)
         #expect(store.exists(reader.file))

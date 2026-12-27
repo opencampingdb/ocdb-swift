@@ -11,6 +11,7 @@ final class OpenRelease: Sendable {
     let connection: SQLiteConnection
     private let store: FileStore
     private let index = Locked<SearchIndex?>(nil)
+    private let laid = Locked<Laid?>(nil)
     private let foundDamage = Locked(false)
 
     /// Whether a read has found the file damaged, now or before the app was last closed.
@@ -38,6 +39,18 @@ final class OpenRelease: Sendable {
                 if (error as? SQLiteError)?.isDamage == true { markDamaged() }
                 throw error
             }
+        }
+    }
+
+    /// The app's own data over this release, laid the first time it is asked for. A second caller waits for the first, and
+    /// only then asks `newest` for what to lay.
+    func laid(_ newest: () -> CheckedOwn) throws -> Laid {
+        try laid.withLock { laid in
+            let own = newest()
+            if let laid, laid.own === own { return laid }
+            let new = try Laid(own, over: connection)
+            laid = new
+            return new
         }
     }
 

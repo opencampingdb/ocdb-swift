@@ -13,6 +13,21 @@ actor Updater {
         var onUpdate: (@Sendable (UpdateResult) -> Void)?
         /// The database layouts read. A test adds one, as an upgrade of the package would.
         var layouts = Places.supportedLayoutVersions
+        /// Whether a newer release waits for `swapIn` rather than being swapped in at once.
+        var holdsUpdates = false
+        /// The app's own data, laid over a release before it opens, so the first read of it need not wait for that.
+        var own = CheckedOwn.none
+    }
+
+    /// The releases that are open.
+    struct Copies: Sendable {
+        /// The one the app reads.
+        var read: OpenRelease?
+        /// A newer one, while it waits for `swapIn`.
+        var waiting: OpenRelease?
+
+        /// The one updates start from.
+        var newest: OpenRelease? { waiting ?? read }
     }
 
     /// The names of the small files kept beside the database. They, and what
@@ -57,9 +72,10 @@ actor Updater {
     /// A downloaded database of a format or layout this package does not read.
     private struct Unsupported: Error { let message: String }
 
-    /// The open release and the last result, which `Places` reads from any thread.
-    nonisolated let current = Locked<OpenRelease?>(nil)
+    /// The open releases and the last result, which `Places` reads from any thread.
+    nonisolated let copies = Locked(Copies())
     nonisolated let lastUpdate = Locked<UpdateResult?>(nil)
+    nonisolated let own: Locked<CheckedOwn>
 
     private let store: FileStore
     private let settings: Settings
@@ -70,7 +86,7 @@ actor Updater {
     private var remembered: [String: String?] = [:]
     private var running: (id: Int, task: Task<UpdateResult, Never>, waiting: Int, stopped: Bool)?
     private var runs = 0
-    /// Whether the open release is not the one the pointer names, because the pointer could not be written.
+    /// Whether the newest release is not the one the pointer names, because the pointer could not be written.
     private var isUnstored = false
     /// Whether the pointer could not be read when opening, so a stored release may be there unseen.
     private var hasUnreadPointer = false
@@ -78,13 +94,13 @@ actor Updater {
     private var hasFetchedManifest = false
     /// Whether the run under way found the disk full, or could not store its release.
     private var hasRunOutOfRoom = false
-    /// The connection of the release an unstored one took over from, while something still reads it.
-    private weak var replaced: SQLiteConnection?
-    private var replacedFile: String?
+    /// The files that unstored releases took over from, each with its connection while something still reads it.
+    private var replaced: [(file: String, connection: Weak<SQLiteConnection>)] = []
 
     init(store: FileStore, settings: Settings) {
         self.store = store
         self.settings = settings
+        own = Locked(settings.own)
     }
 
     // MARK: Opening
@@ -115,7 +131,8 @@ actor Updater {
                 bundleError = Self.describe(error)
             }
         }
-        current.set(opened.release)
+        await lay(over: opened.release)
+        copies.set(Copies(read: opened.release))
         if opened.release == nil {
             // First, as what a stopped download left behind may be what fills the disk.
             tidy()
@@ -126,12 +143,12 @@ actor Updater {
             }
             let result = await run()
             lastUpdate.set(result)
-            if current.value == nil {
+            if copies.value.read == nil {
                 throw OpenError(
                     reason: result.status == .formatUnsupported ? .formatUnsupported : .failed(result.reason ?? .manifest),
                     message: "no copy to open and the download failed: \(result.message ?? "no copy")\(extra)")
             }
-        } else if checksForUpdates, (isDamageNew && current.value?.isDamaged == true) || isCheckDue() {
+        } else if checksForUpdates, (isDamageNew && opened.release?.isDamaged == true) || isCheckDue() {
             // Nobody waits for this one, so nothing stops it.
             _ = share()
         }
@@ -203,10 +220,10 @@ actor Updater {
     // MARK: Sharing a run
 
     /// Checks for a newer release. Calls made while one runs share it, and it stops when all of them are cancelled.
-    func update() async -> UpdateResult {
+    func update(knownDataVersion: String? = nil) async -> UpdateResult {
         // One that was stopped may take a moment to end, and its answer is not for this call.
         while let now = running, now.stopped { _ = await now.task.value }
-        let (id, task) = share()
+        let (id, task) = share(knownDataVersion)
         return await withTaskCancellationHandler {
             await task.value
         } onCancel: {
@@ -215,7 +232,7 @@ actor Updater {
     }
 
     /// Joins the run under way, or starts one.
-    private func share() -> (id: Int, task: Task<UpdateResult, Never>) {
+    private func share(_ knownDataVersion: String? = nil) -> (id: Int, task: Task<UpdateResult, Never>) {
         if let now = running {
             running?.waiting += 1
             return (now.id, now.task)
@@ -224,7 +241,7 @@ actor Updater {
         let id = runs
         let task = Task { [weak self] () -> UpdateResult in
             guard let self else { return UpdateResult(.failed, dataVersion: "", reason: .network, message: "the update was stopped") }
-            let result = await self.run()
+            let result = await self.run(knownDataVersion)
             await self.finish(result)
             return result
         }
@@ -255,12 +272,19 @@ actor Updater {
 
     /// Fetches the manifest and, when it names a newer release, moves to it: by
     /// changesets when there is a path, else by the whole database.
-    private func run() async -> UpdateResult {
-        let result: UpdateResult
+    private func run(_ knownDataVersion: String? = nil) async -> UpdateResult {
+        // A sound copy is here already, so the app need not wait for another to have one it can read.
+        let isMended = copies.value.read?.isDamaged == true && swapIn()
+        var result: UpdateResult
         do {
             hasFetchedManifest = false
             hasRunOutOfRoom = false
-            result = try await check()
+            if let knownDataVersion, let newest = copies.value.newest, newest.info.dataVersion == knownDataVersion, !newest.isDamaged {
+                storeAgain()
+                result = answer(.upToDate)
+            } else {
+                result = try await check()
+            }
         } catch let stop as Stop {
             result = answer(.failed, reason: stop.reason, message: stop.message)
         } catch let error as Unsupported {
@@ -274,16 +298,19 @@ actor Updater {
         if result.stored == true { unopened = nil }
         // One that was stopped or could not fetch the manifest is not noted, or an app that lets go of its
         // Places early, or was opened with no signal, would not check again for an hour.
+        if isMended, result.status == .upToDate { result = answer(.updated, stored: !isUnstored) }
         if hasFetchedManifest, !Task.isCancelled, let data = try? JSONEncoder().encode(Checked(checked_at: (Date().timeIntervalSince1970 * 1000).rounded(), full: hasRunOutOfRoom || isUnstored ? true : nil)) {
             // Without it the next opening checks again, which is harmless.
             try? store.write(data, to: Key.checked)
-            if let open = current.value, open.isDamaged { remember(open.file + Key.triedSuffix, as: Key.damaged) }
+            if let open = copies.value.newest, open.isDamaged { remember(open.file + Key.triedSuffix, as: Key.damaged) }
         }
         return result
     }
 
     private func answer(_ status: UpdateResult.Status, reason: UpdateFailure? = nil, stored: Bool? = nil, message: String? = nil) -> UpdateResult {
-        UpdateResult(status, dataVersion: current.value?.info.dataVersion ?? "", reason: reason, stored: stored, message: message)
+        let copies = copies.value
+        let isReady = copies.waiting != nil && (status == .updated || status == .upToDate)
+        return UpdateResult(isReady ? .ready : status, dataVersion: copies.read?.info.dataVersion ?? "", waitingVersion: copies.waiting?.info.dataVersion, reason: reason, stored: stored, message: message)
     }
 
     private func check() async throws -> UpdateResult {
@@ -309,7 +336,7 @@ actor Updater {
             hasUnreadPointer = false
             unopened = Self.storedFile(pointer)
         }
-        let open = current.value
+        let open = copies.value.newest
         if let open {
             if manifest.release.dataVersion == open.info.dataVersion, layout == open.info.layoutVersion, !open.isDamaged {
                 storeAgain()
@@ -335,6 +362,7 @@ actor Updater {
         do {
             let release: OpenRelease
             if let next { release = next } else { release = try await downloadWhole(manifest, database, home, attempt) }
+            await lay(over: release)
             if Task.isCancelled {
                 release.removeWhenClosed()
                 throw Stop(reason: .network, message: "the update was stopped")
@@ -350,10 +378,29 @@ actor Updater {
         }
     }
 
-    /// Makes a release that has been checked the open one, and the one the next launch opens.
+    /// Lays the app's own data over a release nobody reads yet. One that cannot be read says so to the first who reads it.
+    private func lay(over release: OpenRelease?) async {
+        guard let release, !own.value.isEmpty else { return }
+        await offload { [own] in _ = try? release.laid { own.value } }
+    }
+
+    /// Swaps in the release that waits, and answers whether one did. The one it takes over from goes with its last reader.
+    nonisolated func swapIn() -> Bool {
+        copies.withLock { copies in
+            guard let waiting = copies.waiting else { return false }
+            copies = Copies(read: waiting)
+            return true
+        }
+    }
+
+    /// Makes a release that has been checked the open one, or the one that waits, and the one the next launch opens.
     private func take(_ release: OpenRelease, _ applyError: String?) -> UpdateResult {
-        let previous = current.value
-        current.set(release)
+        let previous = copies.withLock { copies in
+            let previous = copies.newest
+            // One found damaged gives way at once, as the app can read nothing from the damaged part of it.
+            if settings.holdsUpdates, let read = copies.read, !read.isDamaged { copies.waiting = release } else { copies = Copies(read: release) }
+            return previous
+        }
         var storageError: String?
         do {
             try Self.writePointer(to: release, in: store)
@@ -380,9 +427,9 @@ actor Updater {
         return answer(.updated, stored: storageError == nil, message: messages.isEmpty ? nil : messages.joined(separator: "; "))
     }
 
-    /// Names the open release for the next launch when that failed before, on a full disk say.
+    /// Names the newest release for the next launch when that failed before, on a full disk say.
     private func storeAgain() {
-        guard isUnstored, let open = current.value, (try? Self.writePointer(to: open, in: store)) != nil else { return }
+        guard isUnstored, let open = copies.value.newest, (try? Self.writePointer(to: open, in: store)) != nil else { return }
         isUnstored = false
         hasUnreadPointer = false
         letGoOfReplaced()
@@ -396,18 +443,16 @@ actor Updater {
     }
 
     private func replace(_ stored: OpenRelease?) {
-        replaced = stored?.connection
-        replacedFile = stored?.file
+        if let stored { replaced.append((stored.file, Weak(stored.connection))) }
     }
 
-    /// Removes the last stored release once another has been named in its
+    /// Removes the files kept for the next launch once a newer one has been named in their
     /// place. Never under a reader: Apple's SQLite fails its next read when its file has gone.
     private func letGoOfReplaced() {
-        if let file = replacedFile {
-            if let replaced { replaced.whenClosed { [store] in store.remove(file) } } else { store.remove(file) }
+        for (file, connection) in replaced {
+            if let connection = connection.value { connection.whenClosed { [store] in store.remove(file) } } else { store.remove(file) }
         }
-        replaced = nil
-        replacedFile = nil
+        replaced = []
     }
 
     /// Downloads a path of changesets and applies them to a copy of the open
@@ -547,7 +592,8 @@ actor Updater {
     /// Written before the read throws, as the app may not outlive the error.
     nonisolated func noteDamage(to release: OpenRelease) {
         release.markDamaged()
-        guard current.value === release else { return }
+        // One a newer copy waits to take over from matters only while the next launch would open it.
+        guard copies.value.newest === release || (try? Self.readPointer(in: store))?.file == release.file else { return }
         let noted = (try? store.read(Key.damaged)).flatMap { $0 }.map { String(decoding: $0, as: UTF8.self) }
         if noted == release.file || noted == release.file + Key.triedSuffix { return }
         try? store.write(Data(release.file.utf8), to: Key.damaged)
@@ -602,7 +648,7 @@ actor Updater {
     /// run started by opening can have made files of its own.
     private func tidy() {
         guard let pointer = try? Self.readPointer(in: store).map(\.file) ?? "" else { return }
-        let kept = [current.value?.file, pointer.isEmpty ? nil : pointer].compactMap { $0 }
+        let kept = [copies.value.read?.file, pointer.isEmpty ? nil : pointer].compactMap { $0 }
         for name in store.list() where Self.isOwn(name) && !kept.contains(where: { name == $0 || name.hasPrefix("\($0)-") }) { store.remove(name) }
     }
 
@@ -634,6 +680,12 @@ actor Updater {
 
 extension URL {
     var isHTTPS: Bool { scheme?.lowercased() == "https" && !(host ?? "").isEmpty }
+}
+
+/// Holds something only as long as another does.
+private struct Weak<Value: AnyObject> {
+    weak var value: Value?
+    init(_ value: Value) { self.value = value }
 }
 
 /// Runs slow file and database work off Swift's own small pool of threads.
